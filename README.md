@@ -1,8 +1,8 @@
 # SparkWerx
 
-SparkWerx commissions one NVIDIA DGX Spark or a directly connected pair over Tailscale SSH. From the management workstation, use `onboard --plan` to inspect, `onboard --apply` to install the pinned NCCL runtime in each user's venv, and `qualify` to run a GPU check. [Onboarding guide](docs/cluster-onboarding.md)
+SparkWerx sets up NVIDIA DGX Sparks and administers them as a fleet. Its intended first-run experience starts with a clone **on the Spark**. The owner chooses a standalone installation, the first member of a new cluster, or an additional member of an existing cluster. The wizard should install or adopt the managed baseline, guide Tailscale enrollment, and verify the chosen role. This local wizard is in design. [Operator journeys](docs/operator-journeys.md) · [Managed software inventory](docs/software-inventory.md)
 
-From a checkout on your workstation, run the operator with Nix and your existing Tailscale login. Supply one destination for a standalone Spark or both destinations for a pair.
+**Remote fleet administration is also supported.** From a checkout on your Mac or Linux workstation, use Nix and your existing Tailscale login. The following workflow is implemented and hardware-tested. Supply one destination for a standalone Spark or both destinations for a pair. [Onboarding guide](docs/cluster-onboarding.md)
 
 ```sh
 nix run . -- onboard --plan alice@spark-a bob@spark-b
