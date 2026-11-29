@@ -1,6 +1,6 @@
 # The factory GNOME user environment
 
-On a Spark that has completed NVIDIA first boot, SparkWerx adds ncdu, lazydocker, Devbox, the Codex CLI, Claude Code, ChatGPT Desktop and Claude Desktop to the current account. Home Manager links the two application launchers into the user's applications directory so the existing GNOME session can discover them. NVIDIA retains the display manager, session, MIME defaults, terminal and shell configuration. Additional graphical sessions and their greeter have a separate owner.
+On a Spark that has completed NVIDIA first boot, SparkWerx adds ncdu, lazydocker, Devbox, the Codex CLI, Claude Code, ChatGPT Desktop and Claude Desktop to the current account. Home Manager links the two application launchers into the user's applications directory so the existing GNOME session can discover them. NVIDIA retains the display manager, session, MIME defaults, terminal and shell configuration. The sessions registrar owns Hyprland and Noctalia login choices and their greeter. [Graphical sessions](local-sessions.md)
 
 ## Start from a fresh account
 
@@ -77,7 +77,7 @@ The default derives the login and home directory from the local account database
 ./sparkwerx userland apply /path/to/private-flake#spark
 ```
 
-The default preserves an active private or externally managed Home Manager configuration. The explicit flake selects its own generation. A private activation script with side effects beyond Home Manager's package selections and file links owns those effects and their recovery.
+Existing private profiles can keep their own Home Manager declarations and pinned release. The shared baseline preserves an active private or externally managed Home Manager configuration. The explicit flake selects its own generation. A private activation script with side effects beyond Home Manager's package selections and file links owns those effects and their recovery.
 
 ## Pins and checks
 
@@ -87,8 +87,6 @@ On November 29, 2026, the locked Nixpkgs revision `113c616` supplied ncdu 2.13.0
 
 The Home Manager and Nixpkgs sources both target 26.11. The latest Home Manager stable branch at the time of selection was 26.05. Use the locked compatible revision until a matching stable branch passes the same generation tests. [Home Manager revision](https://github.com/nix-community/home-manager/tree/5f5abf5eb8de62d954232f3797b5bf4505656b91) · [Release branches](https://github.com/nix-community/home-manager/branches)
 
-`nix build .#checks.aarch64-linux.user-environment` checks the declared roles, executes the three base CLI tools and Codex, and verifies the Claude CLI and both user desktop entries. A disposable ARM64 Linux account exercised fresh install, update, no-change rerun, private configuration, recovery after a failed activation and preservation of an independently edited file. Physical desktop launch and GPU behavior require their own qualification.
+`nix build .#checks.aarch64-linux.user-environment` checks the factory account, optional administrative tools and a private package extension, executes the three base CLI tools and Codex, and verifies the Claude CLI and both user desktop entries. A disposable ARM64 Linux account exercised fresh install, update, no-change rerun, private configuration, recovery after a failed activation and preservation of an independently edited file. Physical desktop launch and GPU behavior require their own qualification.
 
-The userland library also retains the separate Chromium, Zed and LM Studio recipes for private use. The 26.11 lock and official channels were compared on November 29, 2026. Chromium matched 158.0.8127.88. Zed uses the official 1.30.2 ARM64 bundle to preserve its factory graphics ABI. LM Studio uses the verified 0.4.29-2 ARM64 AppImage with the vendor executable and embedded LMS CLI. The three candidates remain outside the factory account baseline. [Chromium Linux stable](https://chromiumdash.appspot.com/releases?platform=Linux) · [Zed release](https://github.com/zed-industries/zed/releases/tag/v1.30.2) · [LM Studio stable ARM64 download](https://lmstudio.ai/download/latest/linux/arm64)
-
-Run `python3 -B nix/userland/tools/releases.py` to check the vendor Devbox, Zed and LM Studio pins. Exit 2 reports a candidate change. `--update` records a reviewable diff. Recheck the matching Nixpkgs recipes and build the affected ARM64 outputs before promotion.
+Run `python3 -B nix/userland/tools/releases.py` to compare the selected Devbox package with its official stable release. Exit 2 reports a candidate change. `--update` records a reviewable diff. Build the affected ARM64 output before promotion.

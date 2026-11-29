@@ -2,9 +2,6 @@
 {
   username ? "example",
   homeDirectory ? "/home/${username}",
-  desktop ? "factory-gnome",
-  codex ? desktop == "factory-gnome",
-  portal ? false,
   admin ? false,
   modules ? [ ],
   overlays ? [ ],
@@ -12,10 +9,7 @@
 }:
 let
   system = "aarch64-linux";
-  pkgs = import nixpkgs {
-    inherit system overlays;
-    config.allowUnfreePredicate = p: builtins.elem (nixpkgs.lib.getName p) [ "lmstudio" "claude-code" ];
-  };
+  pkgs = import nixpkgs { inherit system overlays; };
   homeConfiguration = home-manager.lib.homeManagerConfiguration {
     inherit pkgs;
     modules = [
@@ -24,7 +18,7 @@ let
         home = { inherit username homeDirectory stateVersion; };
         sparkwerx.userland = {
           enable = true;
-          inherit desktop codex portal admin assistantPackages;
+          inherit admin assistantPackages;
         };
       }
     ] ++ modules;
@@ -35,9 +29,10 @@ in {
   package = config.home.path;
   tools = (import ./tools { inherit pkgs; }) // assistantPackages;
   manifest = {
-    schemaVersion = 1;
+    schemaVersion = 2;
     inherit system;
-    inherit (config.sparkwerx.userland) desktop codex portal admin;
+    desktop = "factory-gnome";
+    inherit (config.sparkwerx.userland) admin;
     assistants = map (name: {
       inherit name;
       version = nixpkgs.lib.getVersion config.sparkwerx.userland.assistantPackages.${name};
