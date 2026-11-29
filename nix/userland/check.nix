@@ -2,6 +2,7 @@
 let
   inherit (pkgs) lib;
   base = mkUserEnvironment { };
+  devboxPin = (builtins.fromJSON (builtins.readFile ./tools/releases.json)).devbox;
   personal = mkUserEnvironment {
     modules = [ { home.packages = [ pkgs.jq ]; } ];
   };
@@ -25,6 +26,7 @@ pkgs.runCommand "sparkwerx-user-environment-check" { } ''
   ${base.package}/bin/ncdu --version | grep -Fx 'ncdu ${base.tools.ncdu.version}'
   ${base.package}/bin/lazydocker --version | grep -Fx 'Version: ${base.tools.lazydocker.version}'
   test "$(${base.package}/bin/devbox version)" = "${base.tools.devbox.version}"
+  ${base.package}/bin/devbox version --verbose | grep -E '^Commit: +${devboxPin.revision}$'
   ${personal.package}/bin/codex --version | grep -Fx 'codex-cli ${base.tools.codex.version}'
   test -x ${base.package}/bin/claude
   for desktop in ${base.tools.chatgpt} ${base.tools.claude-desktop}; do
