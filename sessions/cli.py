@@ -52,8 +52,15 @@ def preflight():
             timeout=8,
         ).stdout.strip()
         graphics.driver_files(Path("/usr/lib/aarch64-linux-gnu"), version)
+        graphics.vulkan_metadata()
         gpu_ready = True
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (
+        KeyError,
+        TypeError,
+        OSError,
+        ValueError,
+        subprocess.SubprocessError,
+    ) as error:
         findings.append(
             str(error)
             if isinstance(error, graphics.SessionError)
