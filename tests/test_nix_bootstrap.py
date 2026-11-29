@@ -13,6 +13,20 @@ SPEC.loader.exec_module(bootstrap)
 
 
 class NixBootstrapTests(unittest.TestCase):
+    def test_system_manager_can_provision_during_factory_startup(self):
+        with patch.object(bootstrap.platform, "system", return_value="Linux"), \
+             patch.object(bootstrap.platform, "machine", return_value="aarch64"), \
+             patch.object(bootstrap, "run") as run:
+            for state in ("starting", "running", "degraded", "maintenance", "stopping", "offline", ""):
+                with self.subTest(state=state):
+                    run.return_value = state
+                    if state in ("starting", "running", "degraded"):
+                        bootstrap.require_platform()
+                    else:
+                        with self.assertRaisesRegex(bootstrap.BootstrapError, state or "unknown"):
+                            bootstrap.require_platform()
+                    run.assert_called_with("systemctl", "--system", "show", "--property=SystemState", "--value")
+
     def test_release_and_legacy_pins_are_separate(self):
         release = bootstrap.load_json(bootstrap.RELEASE)
         self.assertEqual(release["system"], "aarch64-linux")

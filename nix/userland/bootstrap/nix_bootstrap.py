@@ -534,8 +534,11 @@ def rollback_upgrade(release, state):
 def require_platform():
     check(platform.system() == "Linux" and platform.machine() in {"aarch64", "arm64"},
           "Nix bootstrap targets ARM64 Linux")
-    check(run("systemctl", "is-system-running", allowed=(0, 1)) in {"running", "degraded"},
-          "systemd is unavailable")
+    # Factory boot jobs can remain queued after the local system manager and
+    # graphical login are available. Query the manager over its system bus.
+    state = run("systemctl", "--system", "show", "--property=SystemState", "--value")
+    check(state in {"starting", "running", "degraded"},
+          f"systemd cannot provision Nix in system state {state or 'unknown'}")
 
 
 def operate(args, release):
