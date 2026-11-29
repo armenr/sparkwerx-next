@@ -643,6 +643,48 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("join plan: changes", output.lower())
 
+    def test_recovered_first_rejoins_survivor_at_recorded_scope(self):
+        scope = ("--cluster-only", "--runtime-bundle", str(self.package))
+        code, output = self.run_cli("setup", "--apply", "--role", "first", *scope)
+        self.assertEqual(code, 0, output)
+        first = self.state(FIRST)
+        handoff = f"{first['cluster']}/{first['gpu']}/{first['port']}"
+        self.local = JOIN
+        code, output = self.run_cli("setup", "--apply", "--role", "join", "--cluster", handoff, "--peer", FIRST, *scope)
+        self.assertEqual(code, 0, output)
+        survivor = self.state(JOIN)
+
+        # The recovered GPU has a new boot, empty account and no installed runtime.
+        self.local = FIRST
+        self.homes[FIRST] = self.root / "recovered-pilot"
+        self.homes[FIRST].mkdir()
+        self.ready_runtimes.remove(FIRST)
+        self.installed_manifests.pop(FIRST)
+        self.facts[FIRST]["boot_digest"] = "c" * 64
+        code, output = self.run_cli("setup", "--apply", "--role", "first", "--cluster", first["cluster"],
+                                    "--port", str(first["port"]), *scope)
+        self.assertEqual(code, 0, output)
+        self.assertIn(handoff, output)
+        self.assertIsNone(self.state(FIRST)["proof"])
+        self.assertEqual(self.state(JOIN), survivor)
+
+        self.local = FLEET
+        new_login = "operator@recovered-first.example.test"
+        self.aliases[new_login] = FIRST
+        self.denied.add(FIRST)
+        for action, expected in (("plan", "Join plan: changes"), ("apply", "Cluster membership verified"),
+                                 ("plan", "Join plan: no-change")):
+            code, output = self.run_cli("cluster", "join", "--" + action, "--runtime-bundle", str(self.package),
+                                        new_login, JOIN)
+            self.assertEqual(code, 0, output)
+            self.assertIn(expected, output)
+        restored, joined = self.state(FIRST), self.state(JOIN)
+        self.assertEqual(joined["peer"], new_login)
+        self.assertEqual(restored["ready_scope"], "cluster-only")
+        self.assertEqual(joined["ready_scope"], survivor["ready_scope"])
+        self.assertEqual(restored["proof"], joined["proof"])
+        self.assertNotEqual(joined["proof"], survivor["proof"])
+
     def test_direct_join_qualifies_the_local_and_first_gpus_before_membership(self):
         for facts in self.facts.values():
             for row in facts["interfaces"]:

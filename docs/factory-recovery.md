@@ -74,6 +74,8 @@ Use **one** row. `FIRST_LOGIN` and `JOIN_LOGIN` below mean the verified *current
 
 With a replacement first login, the joining Spark verifies the same physical first GPU and cluster UUID. It commits the new login with successful pair acceptance. Failure to authenticate, an identity mismatch or a failed collective leaves the previous login intact. A different physical Spark bound as partner requires a separately reviewed reassignment. Historical receipts describe the old installation.
 
+The public CLI regression exercises an empty first-member account, a new boot ID, a missing runtime and a replacement login. The survivor keeps its old receipt while the first member restores its saved cluster UUID. After a new collective, both accounts hold the same new receipt and the repeat join plan reports zero changes. This test uses simulated hardware. Record the USB recovery and physical collective separately. [Recovery regression](../tests/test_setup.py)
+
 ### Complete or verify the same rejoin from the workstation
 
 The workstation needs independent Tailscale SSH authorization to both current Unix logins. This route uses the two local role declarations. A wiped machine must complete its own local baseline first. Before Tailscale enrollment, the joining Spark's plan may be unable to reach the first Spark. Review the local baseline and proceed with local apply to complete enrollment. If the joining wizard then reports that its local GPU passed and the first member is unreachable, keep that ready declaration and use the following commands. If both nodes already completed the direct join, the plan alone verifies their current records.
