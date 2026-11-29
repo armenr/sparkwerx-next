@@ -24,6 +24,7 @@ class RuntimeBundleTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.enterContext(patch("lib.tailscale_cli.MANAGED_TAILSCALE", self.root / "uninstalled"))
         self.bundle = self.root / "bundle ; no shell expansion"
         self.library = self.bundle / "lib/libnccl.so.2"
         self.library.parent.mkdir(parents=True)

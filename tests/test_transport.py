@@ -56,7 +56,14 @@ class TransportTests(unittest.TestCase):
                 result = fabric_auth.run_root("ada@pilot.lan", b"pass")
                 self.assertEqual(result.returncode, 0)
                 self.assertIn("sudo -n", json.loads(result.stdout)["command"])
+                other = Path(root) / "bin/tailscale"
+                other.parent.mkdir()
+                other.write_text("#!/bin/sh\nexit 1\n")
+                other.chmod(0o755)
+                self.assertEqual(tailscale_cli.tailscale_cli(), str(managed))
                 managed.chmod(0o644)
+                self.assertEqual(tailscale_cli.tailscale_cli(), str(other))
+                other.unlink()
                 self.assertIsNone(tailscale_cli.tailscale_cli())
 
     def test_ssh_denial_does_not_retry_another_transport(self):

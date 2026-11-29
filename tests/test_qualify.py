@@ -20,6 +20,7 @@ class QualificationTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.enterContext(patch("lib.tailscale_cli.MANAGED_TAILSCALE", self.root / "uninstalled"))
         self.peers = ["ada@pilot.test.invalid", "sam@sibling.test.invalid"]
         self.endpoints = [[{"roce": f"rdma{rank}_{path}", "ipv4": []} for path in range(2)] for rank in range(2)]
         shim = self.root / "tailscale"

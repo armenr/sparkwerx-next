@@ -249,7 +249,7 @@ class OnboardPlanTests(unittest.TestCase):
                 subcommands.insert(0, "cluster")
         options = [] if port is None else ["--port", str(port)]
         result = subprocess.run(
-            [str(REPO / "sparkwerx"), *subcommands, *options, *flags, *targets],
+            [sys.executable, str(REPO / "tests/fleet_cli_fixture.py"), *subcommands, *options, *flags, *targets],
             cwd=self.work, env=env, text=True, capture_output=True, timeout=15,
         )
         report = result.stdout + result.stderr
