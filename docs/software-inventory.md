@@ -15,4 +15,12 @@ The legacy manifest recorded what was installed, what was selected for a particu
 | Planned workloads | Isaac Sim, Isaac Lab, and additional Omniverse components | Selected but disabled. Headless LM Studio `llmster` remained an open decision. VS Code, NIM and NVIDIA AI Enterprise were explicitly excluded. Workstation-branch model controls remain parked. |
 | New cluster runtime | NCCL plus the local GPU and distributed qualification workers | The rewrite adds a GB10-targeted release and two-node acceptance evidence. Neither model serving nor a remote desktop session is required to validate the cluster. [Dependency policy](dependencies.md) · [Physical qualification](qualification.md) |
 
-The setup wizard should show a release-specific plan for the chosen machine. Report which packages and services it will install, which it can reuse, what user or host state they own, and which steps still need human interaction. Recheck upstream and the lock independently when selecting versions. A historical package build or checked box does not establish that the application was activated or worked on a physical Spark.
+## Selected for v1
+
+The common graphical profile keeps NVIDIA's GNOME/GDM session and adds Codex CLI, ChatGPT desktop, Claude Code and Claude Desktop alongside ncdu, lazydocker and Devbox. The same profile serves standalone and cluster members. Headless operation, accelerated headless streaming and remote desktop are a post-v1 delivery.
+
+Prefer building an upstream source release natively for ARM64 through the flake. Where the publisher supplies only a native executable or desktop package, use its verified ARM64 payload and install through the same Nix generation. Keep desktop entries, MIME/URL handoffs, per-user credentials and sandbox behavior working in the factory session. Check the current upstream channel independently of the lock before promotion. The v1 desktop qualification includes launching the actual applications as the ordinary desktop user.
+
+OpenAI offers a native ARM64 Ubuntu package. XWayland is its documented default in a Wayland session and its native Wayland mode is experimental. Anthropic offers Claude Desktop for ARM64 Ubuntu and Debian on its Linux beta channel. [ChatGPT desktop for Linux](https://learn.chatgpt.com/docs/linux/linux-app) · [Claude Desktop on Linux](https://support.claude.com/en/articles/10065433-install-claude-desktop) · [Claude Code installation](https://code.claude.com/docs/en/setup)
+
+The setup wizard should show a release-specific plan for the chosen machine. Report which packages and services it will install, which it can reuse, what user or host state they own, and which steps still need human interaction.

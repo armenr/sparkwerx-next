@@ -14,6 +14,8 @@ A standalone Spark uses its factory CUDA and cuBLAS installation for the local G
 
 ## Current work
 
+The v1 local baseline uses the factory graphical desktop for all three DGX roles. The selected assistant applications are Codex CLI, ChatGPT desktop, Claude Code and Claude Desktop. Headless mode and accelerated headless remote desktop follow v1. [Effective inventory and upstream policy](docs/software-inventory.md#selected-for-v1)
+
 Both GB10s passed the standalone check and an eight-iteration NCCL 2.32.7 all-reduce over one cable. Both ranks verified 1,048,576 values, and both ConnectX-7 paths carried traffic. The onboarding plan found zero changes when rerun in reverse node order. [Physical commissioning evidence](docs/qualification.md)
 
 The pilot also passed an ordinary reboot, a fresh standalone GPU test and a second distributed run driven by the locked flake. The remaining physical milestone is factory recovery and rejoining the surviving sibling from the same release. Recovery requires the owner's explicit authorization for the selected machine. [Selected delivery, issue #1](https://github.com/armenr/sparkwerx-next/issues/1) · [Recovery guide](docs/factory-recovery.md)

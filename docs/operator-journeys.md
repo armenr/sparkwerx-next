@@ -17,9 +17,9 @@ After NVIDIA first boot, the owner connects the ordinary management network, log
 1. Inspect factory DGX OS, GPU, local account, installed Nix/Tailscale and previously managed profiles. Adopt verified compatible state. Show versions, software selections, downloads, persistent services, and any local administrator actions before applying the plan.
 2. Bootstrap the selected Nix release on the Spark. The flake owns package selection and updates. Home Manager owns user packages and configuration. Per-user venvs can consume the exact flake-built ARM64 artifact. Keep the factory GPU and OS packages under NVIDIA ownership. [Software inventory](software-inventory.md)
 3. Install or adopt Tailscale, enable the intended SSH access, and walk the owner through the browser sign-in and any required tailnet approval. Confirm the assigned device and Unix account. The owner enters a sudo password locally when needed. Resume at enrollment on a repeated launch if browser authorization is still pending.
-4. Apply the fleet tools plus the owner's selected profile. Validate the resulting generation and GPU. Present access information, the effective inventory, and the next action for the chosen role. A standalone or first member can finish without a second login or cable.
+4. Apply the fleet tools, Codex CLI, Claude Code, ChatGPT desktop and Claude Desktop to the ordinary user's graphical environment. Verify the generation, both CLI entry points, both application launchers and the local GPU. A standalone or first member can finish without a sibling or cable.
 
-Topology, desktop choice and personal software are independent selections. A compute pair can remain headless or have a graphical member. Installing the common tools must not silently stop a running graphical session or turn on remote streaming.
+Every v1 topology uses the factory GNOME/GDM desktop. Keep the existing display manager, session and NVIDIA graphics stack under their factory owners. A previously headless installation needs a visible migration decision before changing its login session. Validate desktop launch, rendering and sandbox behavior in an ordinary graphical login. Headless mode, accelerated headless remote desktop and streaming form a post-v1 follow-up.
 
 ## Remote fleet administration
 
