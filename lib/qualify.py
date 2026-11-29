@@ -12,9 +12,9 @@ import subprocess
 import sys
 import time
 
-from .qualify_rank import ELEMENTS, ITERATIONS, counter_totals
+from .qualify_rank import ELEMENTS, ITERATIONS, QualificationError, counter_totals, management_addresses
 from .standalone_node import NCCL_VERSION_CODE
-from .transport import python_command
+from .transport import LOCAL, OpenSSHPeer, python_command
 
 
 class CheckFailed(Exception):
@@ -102,14 +102,42 @@ def unnumbered_pair(endpoints):
     return not addresses[0]
 
 
+def inspect_rank(peer, source, rank, request):
+    proc = subprocess.run(python_command(peer, "-u", "-"), input=worker_input(source, request),
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=35)
+    report = receive(BytesIO(proc.stdout), rank).get("result")
+    if proc.returncode or not isinstance(report, dict):
+        raise CheckFailed("rank did not return the requested network observation")
+    return report
+
+
+def management_pair(peers, source):
+    # Tailscale uses a known overlay on each rank. For a direct OpenSSH login
+    # the SSH server observes both ends of that actual connection, including
+    # aliases in the SSH config. An inherited operator login on LOCAL is unrelated.
+    explicit = [rank for rank, peer in enumerate(peers) if isinstance(peer, OpenSSHPeer)]
+    if not explicit:
+        return [None, None]
+    if len(explicit) != 1 or peers[1 - explicit[0]] != LOCAL:
+        raise CheckFailed("OpenSSH qualification requires one local Spark and one direct SSH peer")
+    remote = explicit[0]
+    report = inspect_rank(peers[remote], source, remote, {"rank": remote, "probe_ssh": True})
+    try:
+        addresses = management_addresses(report.get("management"))
+    except QualificationError as exc:
+        raise CheckFailed(str(exc)) from None
+    management = [None, None]
+    management[1 - remote] = addresses
+    management[remote] = addresses[::-1]
+    return management
+
+
 def survey_peer(peer, source, rank, paths, linklocal):
     request = {"rank": rank, "probe_roce": True, "paths": paths, "linklocal": linklocal,
                "nccl_version": NCCL_VERSION_CODE}
-    proc = subprocess.run(python_command(peer, "-u", "-"), input=worker_input(source, request),
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=35)
-    survey = receive(BytesIO(proc.stdout), rank).get("result")
-    versions = survey.get("roce_versions") if isinstance(survey, dict) else None
-    if (proc.returncode or not isinstance(versions, list) or not versions or len(versions) > 2
+    survey = inspect_rank(peer, source, rank, request)
+    versions = survey.get("roce_versions")
+    if (not isinstance(versions, list) or not versions or len(versions) > 2
             or any(type(v) is not int or v not in (1, 2) for v in versions)
             or not valid_fingerprint(survey.get("gid_fingerprint"))):
         raise CheckFailed("rank did not report a usable RoCE GID survey")
@@ -144,6 +172,7 @@ def run(peers, endpoints):
     results = [None] * len(peers)
     deadline = time.monotonic() + 180
     versions = [2]
+    management = management_pair(peers, source) if linklocal else [None, None]
     waiting_for_token = pair
     try:
         if linklocal:
@@ -151,7 +180,8 @@ def run(peers, endpoints):
             # The sibling checks its selected GID again when it starts its rank.
             versions = survey_peer(peers[1], source, 1, paths[1], linklocal)["roce_versions"]
         zero = start_rank(peers[0], source, {"rank": 0, "paths": paths[0], "linklocal": linklocal,
-                                            "nccl_version": NCCL_VERSION_CODE, "roce_versions": versions}, processes)
+                                            "nccl_version": NCCL_VERSION_CODE, "roce_versions": versions,
+                                            "management": management[0]}, processes)
         pending = {zero.stdout: 0}
         while pending:
             ready, _, _ = select.select(list(pending), [], [], max(0, deadline - time.monotonic()))
@@ -169,7 +199,7 @@ def run(peers, endpoints):
                         raise CheckFailed("first rank did not return a valid NCCL rendezvous")
                     proc = start_rank(peers[1], source, {"rank": 1, "paths": paths[1], "id": token,
                                                          "linklocal": linklocal, "nccl_version": NCCL_VERSION_CODE,
-                                                         "roce_versions": [selected]}, processes)
+                                                         "roce_versions": [selected], "management": management[1]}, processes)
                     waiting_for_token = False
                     pending[proc.stdout] = 1
                 else:

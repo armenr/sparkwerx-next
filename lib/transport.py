@@ -14,9 +14,28 @@ ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 LABEL = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
 
 
+def valid_login(value, allow_ip=False):
+    if not isinstance(value, str):
+        return False
+    account, sep, host = value.partition("@")
+    if not sep or not ACCOUNT.fullmatch(account) or not 1 <= len(host) <= 253:
+        return False
+    if allow_ip and "%" not in host:
+        try:
+            ipaddress.ip_address(host)
+            return True
+        except ValueError:
+            pass
+    return not re.fullmatch(r"[.0-9]+", host) and all(LABEL.fullmatch(part) for part in host.split("."))
+
+
 @dataclass(frozen=True)
 class OpenSSHPeer:
     login: str
+
+    def __post_init__(self):
+        if not valid_login(self.login, allow_ip=True):
+            raise ValueError("Expected an OpenSSH destination in USER@HOST form")
 
     def __str__(self):
         return self.login
@@ -24,14 +43,6 @@ class OpenSSHPeer:
 
 def ssh_peer(login):
     """Select OpenSSH explicitly, using the operator's established host trust."""
-    account, sep, host = login.partition("@")
-    if not sep or not ACCOUNT.fullmatch(account) or not 1 <= len(host) <= 253:
-        raise ValueError("Expected an OpenSSH destination in USER@HOST form")
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        if not all(LABEL.fullmatch(part) for part in host.split(".")):
-            raise ValueError("Invalid OpenSSH hostname") from None
     return OpenSSHPeer(login)
 
 
@@ -42,6 +53,8 @@ def python_command(endpoint, *args):
     if isinstance(endpoint, OpenSSHPeer):
         return ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                 "--", endpoint.login, command]
+    if not valid_login(endpoint):
+        raise ValueError("Expected a Tailscale destination in USER@DNS form")
     return ["tailscale", "ssh", endpoint, command]
 
 

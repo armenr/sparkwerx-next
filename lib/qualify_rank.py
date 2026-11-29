@@ -245,6 +245,64 @@ def cuda_version(lib, symbol):
     return value.value
 
 
+def management_addresses(addresses):
+    """Only directly routable same-family management endpoints can bootstrap a pair."""
+    try:
+        if (not isinstance(addresses, list) or len(addresses) != 2
+                or any(not isinstance(address, str) for address in addresses)):
+            raise ValueError
+        pair = [ipaddress.ip_address(value) for value in addresses]
+        if (pair[0] == pair[1] or pair[0].version != pair[1].version
+                or any(a.is_unspecified or a.is_multicast or a.is_loopback
+                       or a.is_link_local or getattr(a, "scope_id", None) for a in pair)):
+            raise ValueError
+    except (TypeError, ValueError):
+        raise QualificationError("OpenSSH management endpoints need distinct routable addresses in one IP family") from None
+    return [str(a) for a in pair]
+
+
+def ssh_addresses():
+    parts = os.environ.get("SSH_CONNECTION", "").split()
+    if len(parts) != 4:
+        raise QualificationError("OpenSSH did not provide its management endpoints")
+    return management_addresses([parts[0], parts[2]])
+
+
+def bootstrap_interface(addresses):
+    if addresses is None:
+        # The Tailscale workflow uses its kernel TUN address for NCCL sockets.
+        # A custom TUN name is discoverable by the address of the active client.
+        if Path("/sys/class/net/tailscale0").exists():
+            return "tailscale0", "AF_INET"
+        try:
+            ip = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=5, check=True)
+            address = ipaddress.IPv4Address(ip.stdout.strip())
+            info = subprocess.run(["ip", "-j", "addr", "show"], capture_output=True, timeout=5, check=True)
+            devices = [row["ifname"] for row in json.loads(info.stdout)
+                       if any(a["family"] == "inet" and ipaddress.IPv4Address(a["local"]) == address
+                              for a in row["addr_info"])]
+            if len(devices) == 1 and re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", devices[0]):
+                return devices[0], "AF_INET"
+        except (OSError, TypeError, KeyError, ValueError, subprocess.SubprocessError):
+            pass
+        raise QualificationError("Could not identify a Tailscale network interface for management rendezvous")
+    local, peer = management_addresses(addresses)
+    family = ipaddress.ip_address(local).version
+    try:
+        route = subprocess.run(["ip", "-j", f"-{family}", "route", "get", peer],
+                               capture_output=True, timeout=5, check=True)
+        rows = json.loads(route.stdout)
+        dev = rows[0]["dev"] if len(rows) == 1 else None
+        if not isinstance(dev, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", dev) or dev == "lo":
+            raise ValueError
+        if not any(ipaddress.ip_address(a["local"]) == ipaddress.ip_address(local)
+                   for a in current_addresses(dev) if a["family"] in ("inet", "inet6")):
+            raise ValueError
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        raise QualificationError("OpenSSH endpoints lack a direct management route. Check routing and SSH jump hosts") from None
+    return dev, "AF_INET" if family == 4 else "AF_INET6"
+
+
 def configure_transport(request, mappings, debug):
     os.environ.update(NCCL_NET="IB", NCCL_NET_PLUGIN="none", NCCL_IB_DISABLE="0", NCCL_IB_HCA="=" + ",".join(p[1] + ":1" for p in mappings),
                       NCCL_SOCKET_IFNAME="=" + mappings[0][0], NCCL_SOCKET_FAMILY="AF_INET",
@@ -261,9 +319,9 @@ def configure_transport(request, mappings, debug):
             raise QualificationError("no common usable RoCE version across the two nodes")
         version_roce = max(compatible)
         gid_index = profiles[version_roce]
-        if not Path("/sys/class/net/tailscale0").exists():
-            raise QualificationError("Tailscale interface unavailable for management rendezvous")
-        os.environ.update(NCCL_SOCKET_IFNAME="=tailscale0", NCCL_IB_GID_INDEX=str(gid_index),
+        interface, family = bootstrap_interface(request.get("management"))
+        os.environ.update(NCCL_SOCKET_IFNAME="=" + interface, NCCL_SOCKET_FAMILY=family,
+                          NCCL_IB_GID_INDEX=str(gid_index),
                           NCCL_IB_ADDR_FAMILY="AF_INET6", NCCL_OOB_NET_ENABLE="0")
     else:
         os.environ.pop("NCCL_IB_GID_INDEX", None)
@@ -338,6 +396,8 @@ def all_reduce(cuda, source, output, request, mappings, debug):
 def run(request):
     rank = request.get("rank", 0)
     paths = request.get("paths")
+    if request.get("probe_ssh"):
+        return {"management": ssh_addresses()}
     if request.get("probe_roce"):
         profiles, fingerprint = gid_snapshot(checked_paths(paths), request["linklocal"])
         return {"roce_versions": sorted(profiles), "gid_fingerprint": fingerprint}
