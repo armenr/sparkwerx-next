@@ -30,6 +30,7 @@
       packages = eachSystem (system: rec {
         sparkwerx = operatorFor system;
         default = sparkwerx;
+        tailscale-bootstrap = nixpkgs.legacyPackages.${system}.callPackage ./nix/tailscale-bootstrap.nix { };
       } // lib.optionalAttrs (system == "aarch64-linux") { inherit nccl; });
 
       apps = eachSystem (system: rec {

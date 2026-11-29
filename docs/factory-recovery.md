@@ -29,7 +29,7 @@ Inspection of the image's ext4 filesystem found CUDA 13.0.88 with `sm_121` suppo
 ## Prove the cold start
 
 1. Complete NVIDIA first boot locally, connect the management network, and create the intended local account. For the first rehearsal, capture the image's OS, kernel and driver before applying the supported OTA updates. A later automation rehearsal can use the documented Founders Edition cloud-init path. [First boot](https://docs.nvidia.com/dgx/dgx-spark/first-boot.html) · [Cloud-init installation](https://docs.nvidia.com/dgx/dgx-spark/enterprise-custom-install.html)
-2. Enroll the new Tailscale node using the intended account and tailnet rules. From the Mac, verify that the management alias reaches this physical machine and intended Unix account. Resolve any leftover alias or ACL association before using it for deployment. Keep the console available through the first verified reboot.
+2. Restore access with the [flake-built Tailscale bootstrap](management-bootstrap.md). Enroll the new node using the intended account and tailnet rules. From the Mac, verify that the management alias reaches this physical machine and intended Unix account. Resolve any leftover alias or ACL association before using it for deployment. Keep the console available through the first verified reboot.
 3. On the Mac, use the pre-wipe checkout revision and set `SPARK_A` to the recovered user's Tailscale destination. Run the single-node sequence below. On a clean installation the plan should propose building the user-owned NCCL venv. After apply, expect the local cuBLAS check to verify all 1,048,576 values and the final plan to report `Configuration plan: no-change`. [Single-node prerequisites](cluster-onboarding.md#inspect-one-spark)
 
    ```sh
