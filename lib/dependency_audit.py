@@ -236,7 +236,7 @@ def artifact_observation(source):
         return result["version"], result, {}
     if kind == "devbox":
         helper = runpy.run_path(str(root / "nix/userland/tools/releases.py"))
-        result = helper["github_pin"](*helper["GITHUB"]["devbox"])
+        result = helper["devbox_pin"]()
         return result["version"], result, {}
     if kind == "claude-code":
         helper = runpy.run_path(str(root / "nix/assistants/check-claude-code.py"))
