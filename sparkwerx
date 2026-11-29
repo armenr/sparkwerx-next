@@ -7,6 +7,7 @@ import sys
 
 from lib import commission
 from lib.commission import ACCOUNT, PROBE, dns_name, handle_pair, handle_standalone, inspect_nodes
+from lib.transport import LOCAL
 
 
 def destination(value):
@@ -16,7 +17,11 @@ def destination(value):
     return value
 
 
-def add_targets(parser):
+def qualification_target(value):
+    return LOCAL if value == LOCAL else destination(value)
+
+
+def add_targets(parser, local_qualification=False):
     parser.add_argument("--port", type=int, choices=(0, 1),
                         help="QSFP port used on both Sparks (pair default: 0)")
     parser.add_argument("--ask-sudo", action="store_true",
@@ -26,7 +31,11 @@ def add_targets(parser):
                           help="qualify the existing fabric without changing host networking (pair default)")
     profiles.add_argument("--managed-ipv4", dest="profile", action="store_const", const="managed",
                           help="explicitly manage IPv4 on the selected fabric interfaces")
-    parser.add_argument("peers", nargs="+", type=destination, metavar="USER@PEER")
+    if local_qualification:
+        parser.add_argument("peers", nargs="+", type=qualification_target, metavar="TARGET",
+                            help="local for this Spark, or one or two USER@PEER destinations")
+    else:
+        parser.add_argument("peers", nargs="+", type=destination, metavar="USER@PEER")
 
 
 def add_onboard(commands):
@@ -80,7 +89,7 @@ def main():
     setup.add_assisted(cluster_commands, destination)
     qualify = commands.add_parser("qualify", help="verify the local GPU or direct two-node GPU data path")
     qualify.set_defaults(action="qualify")
-    add_targets(qualify)
+    add_targets(qualify, local_qualification=True)
     if len(sys.argv) == 1 and not commission.on_local_spark():
         print("SparkWerx fleet administration")
         print("  ./sparkwerx onboard --plan USER@SPARK [USER@SECOND]")
@@ -102,6 +111,8 @@ def main():
     if len(args.peers) > 2:
         parser.error("SparkWerx currently supports one standalone Spark or one direct pair")
     pair = len(args.peers) == 2
+    if pair and LOCAL in args.peers:
+        parser.error("qualify local requires a single target")
     if not pair and (args.port is not None or args.ask_sudo or args.profile or args.action in ("resume", "rollback")):
         parser.error("fabric options, resume and rollback require two Spark destinations")
     if args.profile != "managed" and (args.ask_sudo or args.action in ("resume", "rollback")):

@@ -91,7 +91,7 @@ First-run discovery needs no topology and installs no persistent state. The firm
 | --- | --- |
 | `verified`, `mode` | Boolean true and either `standalone` or `pair`. |
 | `member_id`, `generation` | Stable physical member ID and verified membership revision. Both pair members use the same revision. IDs use 1–128 letters, numbers, periods, underscores or hyphens, starting with a letter or digit. |
-| `local_account`, `recovery_ready` | Ordinary local operator account and a boolean confirming a usable recovery route. Standalone qualification runs the shipped numerical CUDA worker locally. |
+| `local_account`, `recovery_ready` | Ordinary local operator account and a boolean confirming a usable recovery route. Standalone recovery runs `sparkwerx qualify local` as this account to verify the GPU on this Spark. |
 | Pair fields | `coordinator_id`, `peer_id`, `local_destination`, `peer_destination` (each `USER@TAILSCALE-NAME`) and physical `port` (0 or 1). The coordinator must be one of the two members. |
 
 The access adapter registers its commands through `add_arguments` and `dispatch`. For a new pair grant, the public permission marker must identify the same member, bind to the verified membership generation and report `held=false`. A held peer can still provide a terminal receipt. A fixed read-only helper checks root ownership and file permissions on the peer. An unreachable peer preserves the local report and postpones the update.

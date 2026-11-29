@@ -16,6 +16,17 @@ from firmware.updates import Updates
 
 
 class PeerReaderTests(unittest.TestCase):
+    def test_standalone_recovery_uses_the_packaged_operator_as_the_owner(self):
+        host = Host()
+        operator = "/nix/store/test-sparkwerx/bin/sparkwerx"
+        scope = {"mode": "standalone", "local_account": "reader"}
+        for status in (0, 1):
+            with (self.subTest(status=status),
+                  patch.dict(sys.modules, {"firmware.package_paths": SimpleNamespace(QUALIFIER=operator)}),
+                  patch.object(host, "user_command", return_value=subprocess.CompletedProcess([], status)) as launch):
+                self.assertEqual(host.qualify(scope), status == 0)
+                launch.assert_called_once_with([operator, "qualify", "local"], "reader", 300)
+
     def test_effective_root_always_drops_to_the_verified_account(self):
         owner = SimpleNamespace(pw_uid=1001, pw_gid=1002, pw_name="reader", pw_dir="/fixture")
         with (patch("firmware.host.os.getuid", return_value=1001),

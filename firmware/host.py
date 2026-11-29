@@ -141,13 +141,7 @@ class Host:
             args = [QUALIFIER, "qualify", "--port", str(scope["port"]),
                     scope["local_destination"], scope["peer_destination"]]
         else:
-            # Reuse the operator's numerical CUDA worker and its result contract
-            # on this node before an owner has configured any remote login.
-            operator_root = str(Path(QUALIFIER).resolve().parent)
-            program = ("import sys\nsys.path.insert(0, sys.argv[1])\n"
-                       "from lib.qualify_rank import run\nfrom lib.qualify import result_fields\n"
-                       "result_fields({'result': run({'rank': 0, 'paths': None})}, 0, None)")
-            args = ["/usr/bin/python3", "-I", "-c", program, operator_root]
+            args = [QUALIFIER, "qualify", "local"]
         result = self.user_command(args, scope["local_account"], 300)
         return result.returncode == 0
 
