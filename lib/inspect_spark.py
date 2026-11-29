@@ -66,11 +66,12 @@ def private_digest(source, value):
 
 
 def dgx_release():
+    versions = {}
     for line in (read("/etc/dgx-release") or "").splitlines():
         key, _, value = line.partition("=")
-        if key == "DGX_OTA_VERSION":
-            return value.strip().strip("\"'")
-    return None
+        if key in ("DGX_OTA_VERSION", "DGX_SWBUILD_VERSION"):
+            versions[key] = value.strip().strip("\"'")
+    return versions.get("DGX_OTA_VERSION") or versions.get("DGX_SWBUILD_VERSION") or None
 
 
 def gpu_identity():
