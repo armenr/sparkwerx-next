@@ -12,6 +12,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from . import GREETD_USER_PAM
 from .graphics import factory_environment, gpu, require
 
 DESKTOP = {"hyprland": "Hyprland", "noctalia": "Umbriel"}
@@ -50,7 +51,7 @@ def login_session():
         and login.get("Remote") == "no"
         and login.get("Type") == "wayland"
         and login.get("Seat") == "seat0"
-        and login.get("Service") in ("gdm-password", "gdm-autologin", "greetd"),
+        and login.get("Service") in ("gdm-password", "gdm-autologin", GREETD_USER_PAM),
         "expected a local seat0 Wayland login through GDM or greetd",
     )
     return login
