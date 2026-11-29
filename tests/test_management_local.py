@@ -123,6 +123,70 @@ class ManagementPlanTests(unittest.TestCase):
         (self.tunnel / "tun_flags").unlink()
         self.assertEqual(local.inspect()["status"], "insufficient")
 
+    def ssh_worker(self):
+        proc = self.root / "proc"
+        main = proc / self.service["MainPID"]
+        child = proc / "43"
+        for pid in (main, child):
+            pid.mkdir(parents=True)
+        self.enterContext(patch.object(local.bootstrap, "PROC", proc))
+        self.pids.return_value = {main.name, child.name}
+        (main / "cgroup").write_text("0::" + self.service["ControlGroup"] + "\n")
+        (main / "cmdline").write_bytes(b"/opt/provider/tailscaled\0--state=example\0")
+        (child / "cgroup").write_text("0::/user.slice/user-1001.slice/session-55.scope\n")
+        (child / "cmdline").write_bytes(b"/opt/provider/tailscaled\0be-child\0ssh\0--private-argument\0")
+        (child / "status").write_text("PPid:\t42\nUid:\t1001\t1001\t1001\t1001\n")
+        return main, child
+
+    def test_existing_provider_with_ssh_worker_in_logind_session(self):
+        _, child = self.ssh_worker()
+        self.assertEqual(local.inspect()["status"], "no-change")
+        (child / "cgroup").write_text("0::" + self.service["ControlGroup"] + "/subgroup\n")
+        self.assertEqual(local.inspect()["status"], "no-change")
+
+    def test_owned_provider_with_ssh_worker_still_verifies_release(self):
+        self.installed_release()
+        self.ssh_worker()
+        self.assertEqual(local.inspect()["status"], "no-change")
+        self.run.reset_mock()
+        (self.base / "tailscaled").write_bytes(b"changed")
+        self.assertEqual(local.inspect()["status"], "insufficient")
+        self.run.assert_not_called()
+
+    def test_outside_process_requires_positive_ssh_worker_evidence(self):
+        main, child = self.ssh_worker()
+        for target, value in (
+            (child / "cgroup", b"0::/system.slice/other.service\n"),
+            (child / "cgroup", b"0::/user.slice/user-1002.slice/session-55.scope\n"),
+            (child / "status", b"PPid:\t1\nUid:\t1001\t1001\t1001\t1001\n"),
+            (child / "status", b"PPid:\t42\nUid:\t0\t0\t0\t0\n"),
+            (child / "cmdline", b"/opt/provider/tailscaled\0--state=second\0"),
+            (child / "cmdline", b"/tmp/tailscaled\0be-child\0ssh\0"),
+            (child / "cmdline", b"/opt/provider/tailscaled\0be-child\0ssh"),
+            (main / "cgroup", b"0::/system.slice/different.service\n"),
+        ):
+            with self.subTest(file=target.name, value=value):
+                original = target.read_bytes()
+                target.write_bytes(value)
+                self.assertEqual(local.inspect()["status"], "insufficient")
+                target.write_bytes(original)
+        (child / "cmdline").unlink()
+        self.assertEqual(local.inspect()["status"], "insufficient")
+        self.run.assert_not_called()
+
+    def test_second_daemon_alongside_valid_session_worker_blocks_plan(self):
+        main, _ = self.ssh_worker()
+        other = main.parent / "44"
+        self.pids.return_value.add(other.name)
+        other.mkdir()
+        (other / "cgroup").write_text("0::/system.slice/other.service\n")
+        self.assertEqual(local.inspect()["status"], "insufficient")
+        self.run.assert_not_called()
+        (other / "cgroup").unlink()
+        self.assertEqual(local.inspect()["status"], "insufficient")
+        other.rmdir()
+        self.assertEqual(local.inspect()["status"], "no-change")
+
     def test_owned_release_verified_and_active_version_required(self):
         self.installed_release()
         self.assertEqual(local.tailscale_cli(), str(self.base / "tailscale"))

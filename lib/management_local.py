@@ -70,23 +70,6 @@ def owned_fragment(service):
     )
 
 
-def same_service(service):
-    main = service["MainPID"]
-    pids = bootstrap.live_daemons()
-    if main == "0" or main not in pids:
-        return False
-    # Tailscale SSH children can share the daemon executable and its service cgroup.
-    group = service["ControlGroup"]
-    for pid in pids - {main}:
-        try:
-            lines = (Path("/proc") / pid / "cgroup").read_text().splitlines()
-        except FileNotFoundError:
-            continue
-        if not group or not any(line == "0::" + group or line.startswith("0::" + group + "/") for line in lines):
-            return False
-    return True
-
-
 def kernel_tunnel():
     try:
         return bool(int((bootstrap.TUNNEL / "tun_flags").read_text().strip(), 0) & 1)
@@ -135,7 +118,7 @@ def inspect():
         if not cli:
             return dict(state, message="The existing provider needs an accessible Tailscale CLI.")
         if state["active"]:
-            if not owned and not same_service(service):
+            if not owned and not bootstrap.service_processes_match(service, bootstrap.live_daemons()):
                 return dict(state, message="Could not match the running Tailscale daemons to one systemd service.")
             daemon_facts(cli, state)
             state["kernel_tunnel"] = kernel_tunnel()

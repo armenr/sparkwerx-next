@@ -21,6 +21,7 @@ UNIT = "tailscaled.service"
 SYSTEM = Path("/etc/systemd/system")
 STATE = Path("/var/lib/sparkwerx-tailscale")
 TUNNEL = Path("/sys/class/net/tailscale0")
+PROC = Path("/proc")
 FILES = {"tailscale": 0o755, "tailscaled": 0o755, UNIT: 0o644}
 SYSTEMCTL = "/usr/bin/systemctl"
 PATH = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin:/snap/bin"
@@ -81,6 +82,51 @@ def live_daemons():
     return set(result.stdout.split())
 
 
+def ssh_session_child(child, main, membership):
+    # logind moves Tailscale's unprivileged SSH worker out of the service cgroup.
+    scope = re.fullmatch(r"0::/user\.slice/user-([1-9][0-9]*)\.slice/session-[A-Za-z0-9_-]+\.scope", membership)
+    if not scope:
+        return False
+    status = dict(line.split(":", 1) for line in (child / "status").read_text().splitlines() if ":" in line)
+    uids = status.get("Uid", "").split()
+    if status.get("PPid", "").strip() != main.name or len(uids) != 4 or uids[1] != scope[1]:
+        return False
+    # Check complete argv words. The remainder can contain private session details.
+    with (child / "cmdline").open("rb") as stream:
+        words = stream.read(8192).split(b"\0", 3)
+    if len(words) != 4 or words[1:3] != [b"be-child", b"ssh"]:
+        return False
+    program = words[0]
+    with (main / "cmdline").open("rb") as stream:
+        main_program, separator, _ = stream.read(8192).partition(b"\0")
+    return bool(separator and program.startswith(b"/") and program.endswith(b"/tailscaled") and program == main_program)
+
+
+def service_processes_match(service, pids):
+    main = service["MainPID"]
+    if main == "0" or main not in pids:
+        return False
+    for pid in pids - {main}:
+        child = PROC / pid
+        group = service["ControlGroup"]
+        if not group:
+            return False
+        try:
+            memberships = (child / "cgroup").read_text().splitlines()
+            if any(line == "0::" + group or line.startswith("0::" + group + "/") for line in memberships):
+                continue
+            if ("0::" + group not in (PROC / main / "cgroup").read_text().splitlines()
+                    or not any(ssh_session_child(child, PROC / main, line) for line in memberships)):
+                return False
+        except FileNotFoundError:
+            if not child.exists():
+                continue
+            return False
+        except OSError:
+            return False
+    return True
+
+
 def inspect(pin, require_loaded=False, service=None):
     secure_parents(BASE)
     secure_parents(SYSTEM / UNIT)
@@ -126,18 +172,8 @@ def inspect(pin, require_loaded=False, service=None):
         foreign += [STATE, Path("/var/cache/sparkwerx-tailscale")]
     active = service["ActiveState"] == "active"
     pids = live_daemons()
-    if not active and pids or active and service["MainPID"] not in pids:
+    if (active and not service_processes_match(service, pids)) or (not active and pids):
         raise ValueError("A running Tailscale daemon has a different owner")
-    for pid in pids - {service["MainPID"]}:
-        # Tailscale SSH can spawn children of the daemon in its systemd cgroup.
-        try:
-            memberships = (Path("/proc") / pid / "cgroup").read_text().splitlines()
-        except FileNotFoundError:
-            continue
-        group = service["ControlGroup"]
-        if not group or not any(line == "0::" + group or line.startswith("0::" + group + "/")
-                                for line in memberships):
-            raise ValueError("A running Tailscale daemon has a different owner")
     if not active:
         foreign += [TUNNEL, Path("/run/tailscale")]
     elif not owned or service["MainPID"] == "0":
