@@ -64,7 +64,7 @@ Onboarding a pair uses the existing fabric by default. Both Sparks should show b
 
 Pair apply verifies or installs the two runtimes, then starts one rank on each GPU. A passing run prints `Qualification: two-GPU all-reduce verified`, the verified value count, peer send and receive channels over `NET/IB`, per-interface TX/RX byte deltas, and the size and elapsed time of the timed collectives. The negotiated cable speed is a separate measurement. Keep the checkout revision and a sanitized copy of the run results for comparison after reboot.
 
-Successful default-profile apply writes a receipt on the workstation under `$XDG_STATE_HOME/sparkwerx/fabric` (default `~/.local/state/sparkwerx/fabric`). Look for both `Configuration plan: no-change` and `Qualification record for this boot and setup: present` on the next plan. A change to either node's verified runtime fingerprint invalidates the previous receipt. To run a fresh job independently, use `./sparkwerx qualify "$SPARK_A" "$SPARK_B"`. To refresh the receipt, run pair apply.
+Successful default-profile apply writes a receipt on the workstation under `$XDG_STATE_HOME/sparkwerx/fabric` (default `~/.local/state/sparkwerx/fabric`). Look for both `Configuration plan: no-change` and `Qualification record for this boot and setup: present` on the next plan. A change in either node's boot, installed runtime, or eligible RoCE GID mappings invalidates the previous receipt. When the live GID tables cannot be read, the plan reports the receipt as absent. To run a fresh job independently, use `./sparkwerx qualify "$SPARK_A" "$SPARK_B"`. To refresh the receipt, run pair apply.
 
 ### Recheck after a reboot
 

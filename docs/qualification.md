@@ -34,3 +34,5 @@ At revision `528c313`, the Mac ran `nix run . -- onboard --apply` with both dest
 | Second HCA | 18,296,716 / 18,296,388 | 18,296,388 / 18,296,716 |
 
 The flake's subsequent reversed-order plan verified both venvs, reported zero configuration changes and found a qualification receipt for the current boot. These short measurements describe the commissioning workload on the observed fabric configurations.
+
+A later run in the same boot at revision `70a3b84` selected RoCE v1 at index 0. It again verified both ranks and both hardware paths, completing eight reductions in 3.136 ms on the slower rank. This revision binds each rank's receipt to a digest of its eligible GID mappings. The reversed-order plan reread those mappings and reported a current receipt and zero changes.
