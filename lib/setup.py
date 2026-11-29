@@ -234,6 +234,7 @@ def join_pair(first_peer, join_peer, action, program, bundle, proposed=None):
         print("Collective verified. Membership reconciliation is incomplete. Repeat the same apply to repair both records.")
         raise ValueError(str(error)) from error
     print("Cluster membership verified and recorded on both Sparks.")
+    print("For managed firmware updates, preview firmware access on each Spark with its own setup account and the sibling’s full Tailscale login.")
     return 0
 
 
@@ -280,7 +281,8 @@ def membership_observation(authorized_peer=None):
         paths = commission.existing_endpoints(nodes, state["port"])
         if not paths or not record or not commission.current_evidence(record, nodes, paths, state["port"]):
             return unknown
-        return {**result, "mode": "pair", "peer_gpu": other["gpu"], "destination": authorized_peer}
+        return {**result, "mode": "pair", "peer_gpu": other["gpu"], "destination": authorized_peer,
+                "port": state["port"]}
     except (OSError, ValueError, TypeError, KeyError, RuntimeError):
         return unknown
 
@@ -316,6 +318,9 @@ def run(args):
     print("Requested setup scope:", "cluster-only" if cluster_only else "full factory baseline")
     if saved and saved.get("ready_scope"):
         print("Previously verified setup scope:", saved["ready_scope"])
+    if not saved or saved["role"] != role:
+        from .firmware_topology import ensure_role_transition
+        ensure_role_transition()
     stage = setup_providers.plan(role, cluster_only=cluster_only)
     if stage not in ("no-change", "changes", "insufficient"):
         raise ValueError("The local baseline provider returned an unknown plan")

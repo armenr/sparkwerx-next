@@ -385,6 +385,9 @@ def save_intent(gpu, role, cluster=None, name=None, peer=None, port=None, expect
     """Enroll locally or promote an existing standalone installation into the pair."""
     with _locked(create=True):
         old, pending = _read_record()
+        if not old or old["role"] != role:
+            from .firmware_topology import ensure_role_transition
+            ensure_role_transition()
         state = propose_intent(old, gpu, role, cluster, name, peer, port, expected_first)
         if old != state:
             record = dict(state, _accepting=pending) if pending else state

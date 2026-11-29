@@ -473,6 +473,17 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.state(FIRST), first)
         self.assertIsNone(self.state(JOIN)["proof"])
 
+    def test_firmware_hold_precedes_setup_role_change(self):
+        code, output = self.run_cli("setup", "--apply", "--role", "standalone")
+        self.assertEqual(code, 0, output)
+        before = self.state(FIRST)
+        with patch("lib.firmware_topology.ensure_role_transition", side_effect=ValueError("firmware access hold")):
+            for action in ("--plan", "--apply"):
+                code, output = self.run_cli("setup", action, "--role", "first", "--cluster", "render-lab")
+                self.assertNotEqual(code, 0, output)
+                self.assertIn("firmware access hold", output)
+                self.assertEqual(self.state(FIRST), before)
+
     def test_firmware_observes_only_a_verified_current_local_baseline(self):
         self.assertEqual(self.membership()["mode"], "unknown")
         code, output = self.run_cli("setup", "--apply", "--role", "standalone")
@@ -511,7 +522,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.membership(FIRST),
                          {"role": "join", "mode": "pair", "cluster": first["cluster"],
                           "local_gpu": self.facts[JOIN]["gpu_digest"], "peer_gpu": first["gpu"],
-                          "destination": FIRST})
+                          "destination": FIRST, "port": first["port"]})
         self.assertEqual(snapshot(self.root), original)
         # Keep the accepted bytes intact while the remote member reboots.
         boot = self.facts[FIRST]["boot_digest"]
