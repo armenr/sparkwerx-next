@@ -17,6 +17,8 @@ Before the first physical run, identify the SparkWerx source revision and what c
 
 The staged Founders Edition 1.155.49 download for this rehearsal was 6,372,258,034 bytes. Its locally computed SHA-256 was `43ba19088676550a76c1a25cd9aa25cbb01cbd6bab572b0d8b391a8b6f4b5de7`. All 255 files listed in the archive's NVIDIA `checksum.txt` matched after extraction. This records the media used for comparison on rejoin. [Official download](https://www.nvidia.com/en-us/drivers/dgx-spark-recovery-software/)
 
+Inspection of the image's ext4 filesystem found CUDA 13.0.88 with `sm_121` support, GCC 13.3, GNU Make 4.3, Python 3.12.3, the CUDA runtime and cuBLAS, and the mlx5 RDMA userspace provider. On disposable ARM64 Linux the extracted Python created and ran a pip-free venv, and the extracted compiler listed the GB10 target. OpenSSH socket activation is enabled in the image. Tailscale requires enrollment after first boot. These image checks precede the physical cold-start test.
+
 ## Restore the selected Spark
 
 1. Disconnect external storage from the target Spark. Attach the display and wired USB keyboard and insert the recovery USB. For the pair rehearsal, disconnect the direct link from the target until the wiring checkpoint.
