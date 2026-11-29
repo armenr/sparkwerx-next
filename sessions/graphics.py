@@ -107,6 +107,16 @@ def driver_files(driver_dir, release):
     return files
 
 
+def vulkan_metadata(path=Path("/usr/share/vulkan/icd.d/nvidia_icd.json")):
+    metadata = json.loads(path.read_text())
+    library = Path(metadata["ICD"]["library_path"]).name
+    require(
+        library in ("libGLX_nvidia.so.0", "libEGL_nvidia.so.0"),
+        "unrecognized NVIDIA Vulkan ICD",
+    )
+    return metadata
+
+
 def bridge(
     directory,
     files,
@@ -140,12 +150,7 @@ def bridge(
             external.append(icd(platform, library))
     # The Vulkan ICD's api_version and other vendor metadata come from Ubuntu.
     # Preserve them and use the exact validated GLX library inside this bridge.
-    vk = json.loads(vulkan_icd.read_text())
-    require(
-        Path(vk["ICD"]["library_path"]).name
-        in ("libGLX_nvidia.so.0", "libEGL_nvidia.so.0"),
-        "unrecognized NVIDIA Vulkan ICD",
-    )
+    vk = vulkan_metadata(vulkan_icd)
     vk["ICD"]["library_path"] = str(directory / Path(vk["ICD"]["library_path"]).name)
     (directory / "vulkan.json").write_text(json.dumps(vk))
     return {

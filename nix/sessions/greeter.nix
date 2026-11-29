@@ -7,6 +7,7 @@
   callPackage,
   greetd,
   noctaliaGreeter,
+  runtimeShell,
 }:
 let
   noblePolicy = fetchurl {
@@ -14,11 +15,13 @@ let
     hash = "sha256-SyLunWwlnEsQtcG2eW/QtKO3dnq811Jv4UI8dLRe6iY=";
   };
   wrapped = callPackage ./greeter-graphics.nix { inherit noctaliaGreeter; };
+  nativeXorg = "/usr/bin/X";
   manifest = builtins.toJSON {
     schema = 1;
     inherit (greetd) version;
     greeter = "${wrapped}/bin/noctalia-greeter-session";
     greeterVersion = noctaliaGreeter.version;
+    inherit nativeXorg;
   };
 in
 assert stdenvNoCC.hostPlatform.system == "aarch64-linux";
@@ -62,6 +65,20 @@ stdenvNoCC.mkDerivation {
     dpkg-deb -x ${noblePolicy} noble-policy
     install -Dm644 noble-policy/etc/pam.d/greetd "$out/share/sparkwerx/pam/user"
     install -Dm644 noble-policy/etc/pam.d/greetd-greeter "$out/share/sparkwerx/pam/greeter"
+
+    # Upstream sends an executable name for X11 session launches. Expose the
+    # pinned helper to the authenticated PAM child only. Its explicit Xorg
+    # command keeps the distro server, drivers and console policy in use.
+    substitute ${noctaliaGreeter.src}/scripts/noctalia-greeter-xsession "$out/bin/noctalia-greeter-xsession" \
+      --replace-fail '#!/usr/bin/env sh' '#!${runtimeShell}' \
+      --replace-fail 'command -v startx >/dev/null 2>&1' 'test -x /usr/bin/startx' \
+      --replace-fail 'exec startx ' 'exec /usr/bin/startx ' \
+      --replace-fail '-- -seat' '-- ${nativeXorg} -nolisten tcp -seat'
+    chmod 0555 "$out/bin/noctalia-greeter-xsession"
+    login_path="$out/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    printf 'PATH DEFAULT=%s OVERRIDE=%s\n' "$login_path" "$login_path" > "$out/share/sparkwerx/pam/session-env.conf"
+    printf '\nsession required pam_env.so conffile=%s readenv=0\n' "$out/share/sparkwerx/pam/session-env.conf" >> "$out/share/sparkwerx/pam/user"
+
     cat > "$out/share/sparkwerx/greeter.json" <<'MANIFEST'
     ${manifest}
     MANIFEST

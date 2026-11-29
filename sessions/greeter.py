@@ -38,7 +38,12 @@ COMPOSITOR = re.compile(STORE.pattern + r"/bin/(Hyprland|\.Hyprland-wrapped|umbr
 USER = "sparkwerx-greeter"
 GREETER_PAM = "sparkwerx-greetd-greeter"
 HOME = Path("/var/lib/noctalia-greeter")
-SUPPORTED = ("ubuntu.desktop", "sparkwerx-hyprland.desktop", "sparkwerx-noctalia.desktop")
+SUPPORTED = ("sparkwerx-hyprland.desktop", "sparkwerx-noctalia.desktop")
+SESSION_DIRS = (Path("/usr/local/share"), Path("/usr/share"), Path("/run/current-system/sw/share"))
+UBUNTU_XORG = Path("/usr/share/xsessions/ubuntu-xorg.desktop")
+XORG_NAME = "Ubuntu on Xorg"
+NATIVE_XORG = "/usr/bin/X"
+XORG_TOOLS = (NATIVE_XORG, "/usr/lib/xorg/Xorg", "/usr/bin/startx", "/usr/bin/xinit", "/usr/bin/xauth")
 PAM = (Path("/etc/pam.d") / USER_PAM, Path("/etc/pam.d") / GREETER_PAM)
 CONFIG = STATE / "config.toml"
 WORKER = STATE / "guard.pyz"
@@ -229,6 +234,7 @@ class Host:
         require(isinstance(files, dict) and set(files) == {str(path) for path in MANAGED}
                 and all(hex_id(value, 64) for value in files.values()),
                 "unrecognized greeter transaction file ownership")
+        require(type(record.get("requireXorg", False)) is bool, "unrecognized greeter confirmation policy")
         if record["phase"] == "confirmed":
             proof = record.get("proof")
             require(isinstance(proof, dict) and proof.get("seat") == "seat0" and proof.get("vt") == 1
@@ -236,6 +242,8 @@ class Host:
                     and proof.get("compositor") in ("gnome-shell", "Hyprland", "umbriel")
                     and proof.get("desktopVisible") is True,
                     "the confirmed greeter is missing its physical login proof")
+            require(not record.get("requireXorg") or self.proved_native_xorg(proof),
+                    "the confirmed greeter is missing its required GNOME Xorg proof")
         return record
 
     def save(self, record):
@@ -302,6 +310,9 @@ class Host:
         return {"seat": "seat0", "vt": 1, "type": props["Type"], "pam": USER_PAM,
                 "compositor": compositor}
 
+    def proved_native_xorg(self, proof):
+        return proof.get("type") == "x11" and proof.get("compositor") == "gnome-shell"
+
     def prove_graphics(self, uid, identifier, kind, start_ticks):
         base = f"/user.slice/user-{uid}.slice"
         direct = f"{base}/session-{identifier}.scope"
@@ -366,35 +377,86 @@ class Host:
         return paths
 
     def desktops(self):
+        menu = Path("/usr/share/wayland-sessions")
         for name in SUPPORTED:
-            vendor = name == "ubuntu.desktop"
-            usable = self.desktop(self.path(Path("/usr/share/wayland-sessions") / name), vendor=vendor)
-            if vendor and not usable and os.access(self.path("/usr/bin/startx"), os.X_OK):
-                usable = self.desktop(self.path(Path("/usr/share/xsessions") / name), vendor=True)
-            require(usable,
+            require(self.desktop(self.path(menu / name), vendor=False),
                     f"install the current native desktop entry for {name} before switching")
+        wayland = any(self.desktop(self.path(menu / name), vendor=True)
+                      for name in ("ubuntu.desktop", "ubuntu-wayland.desktop"))
+        return wayland, self.xorg_finding()
 
-    def settled_registration(self):
+    def xorg_finding(self):
+        stock = self.path(UBUNTU_XORG)
+        if self.desktop(stock, vendor=True) != XORG_NAME:
+            return f"the native {XORG_NAME} menu entry is missing or unavailable"
+        # Upstream v1.7.1 scans every Wayland directory before X11 and shares
+        # one case-insensitive title set. Its generic Ubuntu entry cannot
+        # prove an X11 choice. Refuse any collision on the distinctive title.
+        for kind in ("wayland-sessions", "xsessions"):
+            for directory in SESSION_DIRS:
+                source = self.path(directory / kind)
+                if not source.is_dir():
+                    continue
+                for candidate in source.glob("*.desktop"):
+                    if candidate == stock or not candidate.is_file():
+                        continue
+                    try:
+                        if not candidate.stat().st_mode & stat.S_IROTH:
+                            continue
+                        title = self.visible_title(properties(candidate.read_text()))
+                    except (OSError, UnicodeError):
+                        continue
+                    if title.casefold() == XORG_NAME.casefold():
+                        return f"the {XORG_NAME} menu title conflicts with another installed entry"
+        missing = [tool for tool in XORG_TOOLS if not self.user_executable(tool)]
+        if missing:
+            return "missing native Xorg session tools (" + ", ".join(missing) + ")"
+        return None
+
+    def registration(self):
         from . import register
 
-        registration = register.Registration(register.Host(root=self.root, owner=self.owner))
-        require(registration.status()["status"] == "registered",
+        return register.Registration(register.Host(root=self.root, owner=self.owner))
+
+    def settled_registration(self):
+        require(self.registration().status()["status"] == "registered",
                 "finish or recover native session registration before switching greeters")
+
+    def gdm_requires_xorg(self):
+        policy = self.registration().host.wayland_evidence()
+        return any(policy[key]["waylandEnable"] == "false"
+                   for key in ("customConfig", "gdmRuntimeConfig", "gdm3RuntimeConfig"))
+
+    def visible_title(self, fields):
+        if any(fields.get(key, "").strip().lower() in ("true", "yes", "1") for key in ("Hidden", "NoDisplay")):
+            return ""
+        return fields.get("Name", "").strip() if fields.get("Exec", "").strip() else ""
+
+    def user_executable(self, path):
+        try:
+            mode = self.path(path).stat().st_mode
+        except OSError:
+            return False
+        return stat.S_ISREG(mode) and bool(mode & stat.S_IXOTH)
 
     def desktop(self, entry, *, vendor):
         if not entry.is_file():
-            return False
+            return ""
         info = entry.stat()
-        if info.st_uid != self.owner or info.st_mode & 0o022:
-            return False
+        if info.st_uid != self.owner or info.st_mode & 0o022 or not info.st_mode & stat.S_IROTH:
+            return ""
         if not vendor:
             resolved = str(entry.resolve()).removeprefix(str(self.root).rstrip("/"))
             if not re.fullmatch(STORE.pattern + r"/[^\n]+", resolved):
-                return False
-        fields = properties(entry.read_text().split("\n[", 1)[0])
-        if fields.get("Type") != "Application" or not fields.get("Name") or not fields.get("Exec"):
-            return False
-        return not vendor or "/usr/bin/gnome-session" in fields["Exec"]
+                return ""
+        fields = properties(entry.read_text())
+        if fields.get("Type") != "Application":
+            return ""
+        if vendor and ("/usr/bin/gnome-session" not in shlex.split(fields.get("Exec", ""))
+                       or not self.user_executable("/usr/bin/gnome-session")
+                       or not self.user_executable("/usr/bin/gnome-shell")):
+            return ""
+        return self.visible_title(fields)
 
     def package(self, raw):
         require(isinstance(raw, str) and STORE.fullmatch(raw), "choose an immutable session-greeter Nix output")
@@ -405,6 +467,9 @@ class Host:
                 and isinstance(data.get("greeter"), str)
                 and re.fullmatch(STORE.pattern + r"/bin/noctalia-greeter-session", data["greeter"])
                 and os.access(self.path(data["greeter"]), os.X_OK), "the greeter package is incomplete")
+        require(data.get("nativeXorg") == NATIVE_XORG
+                and os.access(self.path(Path(raw) / "bin/noctalia-greeter-xsession"), os.X_OK),
+                "this greeter bundle is missing its Ubuntu Xorg session route")
         daemon = str(Path(raw) / "bin/greetd")
         libraries = self.command("/lib/ld-linux-aarch64.so.1", "--list", daemon)
         require("libpam.so.0 => /" in libraries and "/nix/store/" not in libraries,
@@ -414,6 +479,11 @@ class Host:
             content = self.regular(Path(raw) / "share/sparkwerx/pam" / name)
             require(content and b"@include login" in content, "the Ubuntu PAM templates are missing")
             pam[path] = content
+        scoped_env = Path(raw) / "share/sparkwerx/pam/session-env.conf"
+        login_path = f"{raw}/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        require(self.regular(scoped_env) == f"PATH DEFAULT={login_path} OVERRIDE={login_path}\n".encode()
+                and f"\nsession required pam_env.so conffile={scoped_env} readenv=0\n".encode() in pam[PAM[0]],
+                "the authenticated PAM session cannot resolve the packaged X11 helper")
         require(self.regular("/etc/pam.d/login") is not None, "the Ubuntu native login PAM policy is unavailable")
         return data["greeter"], pam
 
@@ -479,7 +549,11 @@ class Host:
         factory, gdm = self.vendor()
         self.idle()
         self.settled_registration()
-        self.desktops()
+        wayland, xorg_finding = self.desktops()
+        require_xorg = self.gdm_requires_xorg()
+        require(not require_xorg or xorg_finding is None,
+                f"GDM explicitly disables Wayland and its Xorg route is unavailable ({xorg_finding}). Keep vendor GDM.")
+        require(wayland or xorg_finding is None, "no usable stock Ubuntu GNOME entry was found. Keep vendor GDM.")
         require(self.unit(UNIT).get("LoadState") == "not-found" and all(self.regular(path) is None for path in MANAGED)
                 and self.link(GCREL) is None, "a foreign greetd, PAM or pin configuration occupies the optional paths")
         native = self.unit("greetd.service")
@@ -489,7 +563,7 @@ class Host:
         files[CONFIG], files[UNIT_PATH] = generate(bundle, greeter, gdm)
         files[WORKER] = worker_payload()
         record = {"schema": 1, "id": secrets.token_hex(16), "phase": "trial", "boot": self.boot(),
-                  "factory": factory, "bundle": bundle, "startTicks": self.clock_ticks(),
+                  "factory": factory, "bundle": bundle, "startTicks": self.clock_ticks(), "requireXorg": require_xorg,
                   "files": {str(path): digest(content) for path, content in files.items()}}
         self.save(record)
         try:
@@ -503,6 +577,7 @@ class Host:
                     "the managed greetd unit is overridden")
             self.arm(record)
             require(self.vendor()[0] == factory, "the factory display-manager selector changed during preparation")
+            require(self.gdm_requires_xorg() == require_xorg, "GDM's Wayland policy changed during preparation")
             self.idle()
             self.systemctl("start", UNIT)
             self.runtime(record)
@@ -522,10 +597,13 @@ class Host:
                 "the greeter trial assets are incomplete")
         self.runtime(record)
         proof = dict(self.prove_login(identifier, record["startTicks"]), desktopVisible=True)
+        require_xorg = record.get("requireXorg", False) or self.gdm_requires_xorg()
+        require(not require_xorg or self.proved_native_xorg(proof),
+                f"confirm from a visible {XORG_NAME} login to retain a greeter on this GDM policy")
         require(self.timer_waiting(record), "the trial timer elapsed during verification")
         # Record the accepted physical proof before publishing the boot alias.
         # A power cut before either write still boots GDM or a proven greeter.
-        record = dict(record, phase="confirmed", proof=proof)
+        record = dict(record, phase="confirmed", proof=proof, requireXorg=require_xorg)
         self.save(record)
         try:
             atomic(self.path(SELECTOR), target=UNIT)
@@ -618,9 +696,18 @@ def main(argv=None, host=None):
             host.status()
         elif options.action == "plan":
             host.status()
-            host.desktops()
+            wayland, xorg_finding = host.desktops()
             if options.bundle:
                 host.package(options.bundle)
+            if xorg_finding is None:
+                print(f"The {XORG_NAME} menu entry and native Xorg tools are present. A physical login must prove them.")
+            else:
+                print(f"Direct {XORG_NAME} login is unavailable ({xorg_finding}). Rollback restores GDM's own session menu.")
+            if host.gdm_requires_xorg():
+                print(f"GDM explicitly disables Wayland. Retaining Noctalia Greeter requires a verified {XORG_NAME} login.")
+                require(xorg_finding is None, "keep vendor GDM until its direct Xorg prerequisites are available")
+            else:
+                require(wayland or xorg_finding is None, "no usable stock Ubuntu GNOME entry was found. Keep vendor GDM.")
             print("The trial needs an independent root-capable console, logged-out desktops and an active seat0 display."
                   " GDM remains the boot default until a physical greetd login is verified.")
             print("The ten-minute trial fallback can end a desktop started during the trial."

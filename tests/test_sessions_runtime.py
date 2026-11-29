@@ -161,6 +161,7 @@ class RuntimeTest(unittest.TestCase):
             patch.object(graphics, "modeset", return_value=None),
             patch.object(graphics, "gpu"),
             patch.object(graphics, "driver_files"),
+            patch.object(graphics, "vulkan_metadata"),
             patch("sessions.cli.subprocess.run"),
         ):
             for model in (

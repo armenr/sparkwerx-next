@@ -1,6 +1,6 @@
 # Local graphical sessions on DGX OS
 
-Start from a factory Ubuntu installation with GNOME and GDM working on the attached display. SparkWerx can add **Hyprland (SparkWerx)** and **Noctalia (Umbriel)** to that login screen. Both use the native Noctalia Shell launcher and the Luciole file manager. Choosing GNOME starts the ordinary Ubuntu desktop. Registration is a per-node operation and works independently of cluster membership.
+Start from a factory Ubuntu installation with GNOME and GDM working on the attached display. SparkWerx registers **Hyprland (SparkWerx)** and **Noctalia (Umbriel)**. Both use the native Noctalia Shell launcher and the Luciole file manager. Which login screen can offer them depends on the installed display manager and its Wayland policy. Registration is a per-node operation and works independently of cluster membership.
 
 ## Add the two choices to GDM
 
@@ -25,7 +25,16 @@ Both `status` and `plan` run as the ordinary account. On a clean installation th
 
 Registration publishes the two `.desktop` entries to `/usr/share/wayland-sessions` and the corresponding per-desktop portal preferences, implementation descriptors and user D-Bus activation files. A single selected package link controls the version used by all entries. The bundle also pins its complete optional greeter under `share/sparkwerx/greeter-bundle`. GDM remains selected until a separate greeter trial. The registrar checks existing files before modifying them and keeps package generations rooted for active sessions and rollback. A collision identifies an existing owner for investigation. Preferences use the compositor-specific screen-sharing portal and Luciole's file chooser with Ubuntu GTK fallback. The host's GDM, GNOME and vendor portal configuration stay available.
 
-Save your work and log out. At GDM choose the account, open its session selector, and select the desired entry before authenticating. GDM can cache the list in its current greeter process. If an eligible session does not appear in a new login screen, inspect `sessions status` for the effective Wayland policy and refresh GDM during a planned console maintenance window. GDM may remember your last choice. Select Ubuntu again at login to return to GNOME.
+Read `gdm.sessionRoute.action` in the plan or status before logging out.
+
+| Reported action | What to do at the console |
+| --- | --- |
+| `verify-at-gdm` | Save work and log out. At GDM choose the account, open the session selector and select the desired entry before authenticating. Check each alternative and the stock Ubuntu desktop. A preference for Xorg alone does not prove GDM will hide Wayland. |
+| `offer-guarded-greetd` | GDM explicitly disables Wayland. Its ordinary login screen can filter both SparkWerx entries even after successful registration. Confirm that stock GNOME works first. Use the guarded Noctalia Greeter trial below to try the alternatives on the physical display. |
+| `recover-factory-gdm` | Re-establish the factory graphical login and verify stock GNOME before trying a replacement manager. Installed desktop files alone cannot establish a working recovery path. |
+| `resolve-wayland-prerequisites` or `inspect-gdm` | Inspect the reported driver or display-manager findings and verify the factory console first. A change of login manager cannot enable a disabled kernel capability. |
+
+GDM can cache its session list in the current greeter process. If the route is `verify-at-gdm` and an entry is absent at a fresh login screen, inspect the effective policy and refresh GDM during a planned console maintenance window. Select Ubuntu again at GDM to return to GNOME.
 
 ## Verify a login on the attached display
 
@@ -45,7 +54,7 @@ Build the new `.#local-sessions` result and repeat `sessions plan` and `sessions
 
 ## Optional Noctalia Greeter
 
-GDM is the default manager and can start both sessions. Test those choices, GNOME and a working console recovery before trying a different login manager. The native Noctalia Greeter runs under a locked system identity. The greetd daemon and the Noctalia lock-screen helper use Ubuntu's host loader and native PAM stack. This keeps the login policy and authentication modules consistent with the factory OS.
+GDM is the default manager. On a node where its runtime NVIDIA policy filters Wayland, GDM can still provide the stock GNOME/Xorg recovery login. From the attached display, confirm that GNOME works through GDM and that a separate administrator connection can recover it. The trial runs the Noctalia Greeter under a locked system identity. The greetd daemon and the Noctalia lock-screen helper use Ubuntu's host loader and native PAM stack. The trial leaves NVIDIA's GDM udev policy, GDM runtime configuration and GNOME session files in place.
 
 ```sh
 greeter="$(readlink -f "$bundle/share/sparkwerx/greeter-bundle")"
@@ -59,7 +68,9 @@ sudo -H "$operator" sessions greeter apply --bundle "$greeter" --console-ready
 sudo -H "$operator" sessions greeter status
 ```
 
-The trial has a ten-minute rollback guard and retains GDM as the boot selection until explicit confirmation. Log in at the physical greeter and exercise the desktop. Note the logind session ID printed by `echo "$XDG_SESSION_ID"` in its terminal. Confirm with the ID and visible-desktop acknowledgement only after seeing a functioning graphical login. Ubuntu/GNOME under greetd is best effort upstream. GDM remains the supported GNOME recovery route. [Upstream greeter installation and verification](https://docs.noctalia.dev/greeter/installation/)
+The trial has a ten-minute rollback guard and retains GDM as the boot selection until explicit confirmation. Use a fresh reversible trial for each session if needed. At the attached display choose Hyprland, authenticate, run `sessions verify` and exercise its visible controls. Repeat for Noctalia/Umbriel. For an Xorg-dependent Ubuntu desktop, choose the distinctly named **Ubuntu on Xorg** entry. The generic **Ubuntu** label can resolve to a Wayland entry in Noctalia Greeter. Check that the session shows the stock desktop, that a terminal reports `XDG_SESSION_TYPE=x11` and that logout returns to the greeter. If any trial fails, allow the guard to restore GDM or invoke rollback from the administrative connection. Verify the original stock GNOME login through GDM after rollback.
+
+Greetd support for GNOME is best effort upstream. A live console login is the acceptance test. If GDM explicitly disabled Wayland, retain the replacement manager only from a verified, visible **Ubuntu on Xorg** login. In its terminal note the logind session ID printed by `echo "$XDG_SESSION_ID"`. Supply that ID to the administrator for confirmation. The guard checks the authenticated user, local seat, Xorg socket and fresh GNOME shell before it accepts the acknowledgement. [Upstream greeter installation and verification](https://docs.noctalia.dev/greeter/installation/)
 
 ```sh
 sudo -H "$operator" sessions greeter confirm --session-id "$session_id" --desktop-visible
@@ -72,3 +83,5 @@ Use `sudo -H "$operator" sessions greeter rollback` to restore the original GDM 
 The [source inventory](../nix/sessions/sources.json) records the upstream and locked version, exact source hash and reason for each selection. The checked Noctalia Shell 5.6.0, Noctalia Greeter 1.7.1, Hyprland 0.57.2 and Hyprland portal 1.5.0 match their stable upstream releases. Luciole, Umbriel and the Umbriel portal had no tagged release on 2026-11-29. SparkWerx pins one reviewed revision of each and invokes its upstream Nix source recipe against the repository's package set. The Umbriel portal revision includes Luciole file selection. Recheck release channels and build, login, portal, unlock and rollback acceptance after each update. [Noctalia Shell release](https://github.com/noctalia-dev/noctalia/releases/tag/v5.6.0) · [Noctalia Greeter release](https://github.com/noctalia-dev/noctalia-greeter/tree/v1.7.1) · [Hyprland release](https://github.com/hyprwm/Hyprland/releases/tag/v0.57.2) · [Hyprland portal release](https://github.com/hyprwm/xdg-desktop-portal-hyprland/releases/tag/v1.5.0)
 
 Disposable ARM64 Ubuntu 24.04 tests registered a package fixture through the actual distro Nix client and queried the packaged GDM 46.2 session enumeration library. With a simulated graphical seat, it listed both SparkWerx entries alongside Ubuntu and Ubuntu Xorg, filtered the Wayland entries under Xorg-only policy, and retained Ubuntu after rollback. The native Noctalia lock-screen helper accepted a correct disposable account password, rejected a wrong one and refused an incompatible protocol. A native greetd trial authenticated an ordinary fixture account through the real IPC and host PAM stack. The ARM64 EGL client also identified Mesa llvmpipe over a disposable Weston display, which the physical verification rejects. Console rendering, visible session selection, physical lock/unlock, screen sharing, durable greeter selection and return to GNOME require a run on the target Spark.
+
+Read-only observation on two Sparks on 2026-11-29 found the GB10 userspace and stock Ubuntu/GNOME Wayland and Xorg entries on both. The ordinary accounts could not read the kernel modeset parameter. One had inactive GDM and a runtime preference for Xorg. The other had active GDM with an explicit runtime `WaylandEnable=false` and an Xorg preference. Both had the distinct Ubuntu Xorg entry, executable factory `startx`, `xinit`, `xauth`, the X launcher and the Xorg server. A real seat login through each manager still needs to establish usability.

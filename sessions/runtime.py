@@ -164,6 +164,7 @@ def launch(kind, tools):
         if kind == "hyprland":
             argv = [
                 tools["startHyprland"],
+                "--no-nixgl",
                 "--",
                 "-c",
                 str(BUNDLE / "share/sparkwerx/hyprland.lua"),
