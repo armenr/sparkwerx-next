@@ -4,11 +4,28 @@ Use the NVIDIA Founders Edition recovery procedure to start from a vendor image 
 
 ## Choose the target
 
-For a standalone installation, save the checkout revision, verified runtime version, local GPU result and no-change plan across an ordinary reboot. For a pair, select one member for recovery and keep the other available for the rejoin. Save the accepted pair's software versions, socket and negotiated speed, correct collective result, transport channels, interface counters, elapsed time and no-change plan. Keep private inventory on the management workstation. [Pre- and post-reboot checks](cluster-onboarding.md#recheck-after-a-reboot)
+**The first fleet rehearsal is pending. Recover the pilot only.** The pilot ran the older factory release in the physical baseline. Keep the sibling running as the reference. Obtain separate owner approval for the identified pilot before starting its physical recovery. The recorded cuBLAS and distributed NCCL results cover the existing pair, including an ordinary pilot reboot and installation of one pinned portable runtime on both machines. The USB restore, first-boot wizard and restoration of the cluster declarations on physical hardware are separate acceptance steps. [Pre-wipe evidence](qualification.md)
 
-**The first fleet rehearsal is pending.** Both managed runtimes passed local and distributed acceptance. The pilot runs the older factory release and is the planned first target. Obtain separate owner authorization for that physical machine before starting recovery. [Pre-wipe baseline](qualification.md)
+Before wiping, keep the following on the management workstation or other private storage outside the pilot.
 
-Before the first physical run, identify the SparkWerx source revision and what counts as a pass. Save the few legacy configuration details or diagnostic artifacts the owner wants. There is no planned migration of work data from the disposable testbed. Confirm local console access and how to authorize a newly enrolled Tailscale node. The incoming installation will need its own management access. Record the recovery result separately from any later OTA update.
+- The selected SparkWerx Git revision and the exact runtime bundle used for acceptance, including its manifest and library SHA-256. Save the OS, kernel, driver and firmware observations. Record the cable port, negotiated rate, rank results, transport channels, counter deltas and timed workload from the accepted pair.
+- For a declared pair, save the cluster UUID, which physical Spark has role `first`, which has role `join`, both GPU identity digests and the shared QSFP socket. Save the full handoff `UUID/FIRST_GPU_DIGEST/PORT` and each machine's authorized Unix account and assigned Tailscale DNS name. The display name alone cannot reconstruct the cluster UUID.
+- Verify the role-aware pair before the wipe with `./sparkwerx cluster join --plan "$FIRST_LOGIN" "$JOIN_LOGIN"` from the pinned workstation checkout. Add `--runtime-bundle "$NCCL_BUNDLE"` when selecting that artifact. Look for a current qualification receipt and `Join plan: no-change`. Plain `onboard` can qualify a pair with no role declarations. If that is the only evidence available, establish and verify the intended first/join pair before treating the rehearsal as a rejoin. A genuinely standalone Spark needs just its single-node plan and GPU result.
+
+If the original handoff was lost, read the existing ordinary account's declaration on each member from the checkout before proceeding. This prints only the fields needed for the private recovery record. Compare the UUID and port across the two records. Each `partner` must match the other's `gpu`. The `first` member's `gpu` supplies the middle field of the handoff. New installations rebuild runtime and membership evidence from the hardware.
+
+```sh
+python3 -B - <<'PYTHON'
+from lib.setup_state import read
+s = read()
+if not s:
+    raise SystemExit("No role declaration for this account")
+for key in ("role", "cluster", "gpu", "partner", "port"):
+    print(key, s[key])
+PYTHON
+```
+
+Confirm console access and who can approve a new Tailscale device. Save any specific legacy diagnostics the owner wants. The rehearsal assumes disposable testbed work data. Record the recovery outcome before a separate OTA trial. [Post-reboot checks](cluster-onboarding.md#recheck-after-a-reboot)
 
 ## Prepare the USB on the Mac
 
@@ -28,24 +45,48 @@ Inspection of the image's ext4 filesystem found CUDA 13.0.88 with `sm_121` suppo
 
 ## Prove the cold start
 
-1. Complete NVIDIA first boot locally, connect the management network, and create the intended local account. For the first rehearsal, capture the image's OS, kernel and driver before applying the supported OTA updates. A later automation rehearsal can use the documented Founders Edition cloud-init path. [First boot](https://docs.nvidia.com/dgx/dgx-spark/first-boot.html) · [Cloud-init installation](https://docs.nvidia.com/dgx/dgx-spark/enterprise-custom-install.html)
-2. Restore access with the [flake-built Tailscale bootstrap](management-bootstrap.md). Enroll the new node using the intended account and tailnet rules. From the Mac, verify that the management alias reaches this physical machine and intended Unix account. Resolve any leftover alias or ACL association before using it for deployment. Keep the console available through the first verified reboot.
-3. On the Mac, use the pre-wipe checkout revision and set `SPARK_A` to the recovered user's Tailscale destination. Run the single-node sequence below. On a clean installation the plan should propose building the user-owned NCCL venv. After apply, expect the local cuBLAS check to verify all 1,048,576 values and the final plan to report `Configuration plan: no-change`. [Single-node prerequisites](cluster-onboarding.md#inspect-one-spark)
+Complete NVIDIA first boot on the pilot and create the intended ordinary Unix account. Connect the ordinary management network. Record the OS, kernel and driver shown after first boot, including any critical updates NVIDIA required during setup. Keep the console available through the first verified reboot. [NVIDIA first boot](https://docs.nvidia.com/dgx/dgx-spark/first-boot.html) · [Cloud-init option for a separate rehearsal](https://docs.nvidia.com/dgx/dgx-spark/enterprise-custom-install.html)
 
-   ```sh
-   ./sparkwerx onboard --plan "$SPARK_A"
-   ./sparkwerx onboard --apply "$SPARK_A"
-   ./sparkwerx qualify "$SPARK_A"
-   ./sparkwerx onboard --plan "$SPARK_A"
-   ```
+On the recovered Spark, clone the public repository and check out the exact release approved for this rehearsal. Set `RELEASE_REV` to that saved Git revision. Use the matching release on the surviving Spark and workstation. For the previously accepted portable runtime, place its directory on each machine that will *run* a plan or apply command and set `NCCL_BUNDLE` there. Its filesystem path can differ between controllers. [Portable runtime procedure](cluster-onboarding.md#select-a-portable-nccl-runtime)
 
-4. Reboot the recovered Spark, wait for its Tailscale login to return, then repeat the single-node qualify and plan. Record both results. This completes the standalone recovery check.
-5. For a rejoin, set `SPARK_B` to the surviving member's existing destination. Reconnect the supported cable to the same socket on both Sparks. Use the pre-wipe profile and port. If the accepted profile was managed IPv4, follow its plan, apply and qualify sequence, then repeat its plan. For the default existing fabric, use the commands below. Add `--port 1` throughout when using that socket. [Cable checkpoint](cluster-onboarding.md#connect-the-cable) · [Managed IPv4 workflow](cluster-onboarding.md#manage-ipv4-addresses-on-the-direct-link)
+```sh
+git clone https://github.com/armenr/sparkwerx-next.git
+cd sparkwerx-next
+git checkout --detach "$RELEASE_REV"
+git rev-parse HEAD
+```
 
-   ```sh
-   ./sparkwerx onboard --plan "$SPARK_A" "$SPARK_B"
-   ./sparkwerx onboard --apply "$SPARK_A" "$SPARK_B"
-   ./sparkwerx onboard --plan "$SPARK_A" "$SPARK_B"
-   ```
+Start the local wizard as the ordinary user. It guides Nix setup, Tailscale enrollment, the user environment and local GPU qualification. Use the role from the private record. Complete browser approval and any local sudo prompts in the Spark's terminal. With management access already established, an authenticated interactive terminal from the workstation can run the same checkout commands on the Spark. The [bootstrap procedure](management-bootstrap.md) also provides an independent route to first enrollment and an identity check from the workstation.
 
-6. Confirm that both ranks verified the result over `NET/IB` and compare the selected interfaces, counter deltas and timed result with the pre-wipe evidence. Verify `Configuration plan: no-change` for the accepted profile. For the default existing fabric, also check for a present qualification receipt for the current boot.
+Verify each new enrollment against the console's **assigned DNS name, new stable Tailscale node ID and intended Unix account**. A fresh device may receive a different DNS name. Keep the verified replacement login, the saved physical GPU identities and the original cluster UUID separate. Reconnect the cable to the same numbered QSFP socket at both ends before pair qualification. Review the survivor's observations during the plan and resolve any unexpected change to its runtime or fabric before applying. Its system and user environment stay in service throughout the rehearsal. [Cable diagram and checks](cluster-onboarding.md#connect-the-cable)
+
+### Restore the pilot's recorded role
+
+Use **one** row. `FIRST_LOGIN` and `JOIN_LOGIN` below mean the verified *current* logins in role order. `CLUSTER_UUID`, `HANDOFF` and `PORT` come from the pre-wipe private record. For the commands below, omit `--runtime-bundle "$NCCL_BUNDLE"` only if the accepted deployment used the factory source-build path.
+
+| Pilot's pre-wipe role | On the recovered pilot | Where to complete the proof |
+| --- | --- | --- |
+| Standalone | Run `./sparkwerx setup --plan --role standalone --runtime-bundle "$NCCL_BUNDLE"`. Review it, then repeat with `--apply`. | Verify the local cuBLAS result and repeat the standalone plan. A standalone installation is complete at this point. |
+| First member | Run `./sparkwerx setup --plan --role first --cluster "$CLUSTER_UUID" --port "$PORT" --runtime-bundle "$NCCL_BUNDLE"`. Review it, then repeat with `--apply`. Compare its new handoff with the saved full handoff. | Keep the survivor in its existing joining role. From its terminal run `./sparkwerx setup --plan --role join --cluster "$HANDOFF" --peer "$FIRST_LOGIN" --runtime-bundle "$NCCL_BUNDLE"`, then repeat with `--apply` if its baseline is as expected. The workstation route below can use the survivor's already-ready role directly. |
+| Joining member | Run `./sparkwerx setup --plan --role join --cluster "$HANDOFF" --peer "$FIRST_LOGIN" --runtime-bundle "$NCCL_BUNDLE"`. Review the selected first GPU and socket, then repeat with `--apply`. | The local wizard qualifies the recovered GPU, then contacts the surviving first member for the collective. If direction-specific SSH policy blocks that connection, finish from the workstation after the local baseline succeeds. |
+
+With a replacement first login, the joining Spark verifies the same physical first GPU and cluster UUID. It commits the new login with successful pair acceptance. Failure to authenticate, an identity mismatch or a failed collective leaves the previous login intact. A different physical Spark bound as partner requires a separately reviewed reassignment. Historical receipts describe the old installation.
+
+### Complete or verify the same rejoin from the workstation
+
+The workstation needs independent Tailscale SSH authorization to both current Unix logins. This route uses the two local role declarations. A wiped machine must complete its own local baseline first. Before Tailscale enrollment, the joining Spark's plan may be unable to reach the first Spark. Review the local baseline and proceed with local apply to complete enrollment. If the joining wizard then reports that its local GPU passed and the first member is unreachable, keep that ready declaration and use the following commands. If both nodes already completed the direct join, the plan alone verifies their current records.
+
+```sh
+./sparkwerx cluster join --plan --runtime-bundle "$NCCL_BUNDLE" "$FIRST_LOGIN" "$JOIN_LOGIN"
+# When a new proof or membership reconciliation is required:
+./sparkwerx cluster join --apply --runtime-bundle "$NCCL_BUNDLE" "$FIRST_LOGIN" "$JOIN_LOGIN"
+./sparkwerx cluster join --plan --runtime-bundle "$NCCL_BUNDLE" "$FIRST_LOGIN" "$JOIN_LOGIN"
+```
+
+Supply the first member first. The saved declarations supply the socket. Both routes require live verification of two distinct GPUs over the selected ConnectX paths and a matching proof on both accounts. If the collective succeeds but the second membership write is interrupted, repeat the same join apply and then the plan.
+
+### Record acceptance across reboot
+
+Record the recovered GPU's 1,048,576 verified cuBLAS values. For a pair, record the correct reduced values on both ranks, `NET/IB` send and receive channels, negotiated RoCE mode, selected-interface TX/RX counter increases, workload and elapsed time. Expect `Cluster membership verified and recorded on both Sparks.` on join apply and `Join plan: no-change` on its follow-up plan. An unprivileged local plan can report insufficient evidence when the kernel's desktop AppArmor inventory is unreadable. Use the pinned helper's privileged **plan** to distinguish an installed profile from a loaded one, and record the actual result. [Desktop policy check](assistant-desktops.md#review-the-electron-sandbox-attachment)
+
+Reboot **only the pilot** in the accepted maintenance window. Recheck the verified management login and local GPU. For a standalone Spark, rerun its local setup apply and plan. For a clustered pilot, a workstation `./sparkwerx qualify "$RECOVERED_LOGIN"` reruns local cuBLAS independently of the survivor. A pair plan should now require fresh proof. Repeat the role-aware join apply and plan on the new boot. Record the updated receipt and empty join plan. Keep raw identities, enrollment links and account details in the private record. Report the physical cold recovery as complete only after these checks succeed.
