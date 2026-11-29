@@ -127,7 +127,7 @@ def service_processes_match(service, pids):
     return True
 
 
-def inspect(pin, require_loaded=False, service=None):
+def inspect(pin, require_loaded=False, service=None, *, allow_pending_reload=False):
     secure_parents(BASE)
     secure_parents(SYSTEM / UNIT)
     owned = exists(BASE)
@@ -158,7 +158,8 @@ def inspect(pin, require_loaded=False, service=None):
     if (service["LoadState"] != "not-found"
             and (not owned or service["LoadState"] != "loaded" or not owned_fragment)) or service["DropInPaths"]:
         raise ValueError("An existing systemd provider or override needs operator review")
-    if service["LoadState"] == "loaded" and service["NeedDaemonReload"] != "no":
+    pending_owned_reload = allow_pending_reload and owned and owned_fragment and service["NeedDaemonReload"] == "yes"
+    if service["LoadState"] == "loaded" and service["NeedDaemonReload"] != "no" and not pending_owned_reload:
         raise ValueError("The loaded service differs from its on-disk systemd configuration")
     if (require_loaded or service["ActiveState"] == "active") and service["LoadState"] != "loaded":
         raise ValueError("Systemd did not load the pinned management unit")
@@ -296,9 +297,13 @@ print(json.dumps([pwd.getpwuid(os.getuid()).pw_name, s['DNSName'], s['ID']]))
 
 def manage(bundle, action):
     pin = json.loads(bundle.read("release.json"))
-    owned, active, enabled = inspect(pin)
+    service = system_state()
+    owned, active, enabled = inspect(pin, service=service, allow_pending_reload=action in ("plan", "apply"))
+    pending_reload = owned and service["NeedDaemonReload"] == "yes"
     print("Pinned Tailscale", pin["version"], "installed" if owned else "to install", flush=True)
     if action == "plan":
+        if pending_reload:
+            print("Reload systemd and verify the pinned management unit before enrolling.")
         print("Management service:", "active" if active else "stopped",
               "and enabled at boot" if enabled else "and disabled at boot")
         print("Apply enables kernel tailscale0 and tailnet-policy SSH, with local browser approval if needed.")
@@ -326,11 +331,16 @@ def manage(bundle, action):
     if not exists(link):
         link.symlink_to(BASE / UNIT)
         sync_dir(SYSTEM)
-    if not enabled or not active:
+    if pending_reload or not enabled or not active:
         subprocess.run([SYSTEMCTL, "daemon-reload"], check=True)
         _, active, enabled = inspect(pin, require_loaded=True)
         if not enabled:
-            subprocess.run([SYSTEMCTL, "--no-reload", "enable", UNIT], check=True)
+            # Enable changes the unit links. Let systemd reload them, then
+            # recheck the effective unit before starting the privileged daemon.
+            subprocess.run([SYSTEMCTL, "enable", UNIT], check=True)
+            _, active, enabled = inspect(pin, require_loaded=True)
+            if not enabled:
+                raise ValueError("Systemd did not enable the pinned management unit")
         if not active:
             subprocess.run([SYSTEMCTL, "start", UNIT], check=True)
         sync_dir(SYSTEM / "multi-user.target.wants")

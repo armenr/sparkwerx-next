@@ -101,12 +101,14 @@ def inspect():
             # Check the same file hashes, modes, ownership, links and unit as activation.
             # In particular, never execute an unverified binary from the managed directory.
             try:
-                found, state["active"], state["enabled"] = bootstrap.inspect(pin, service=service)
+                found, state["active"], state["enabled"] = bootstrap.inspect(pin, service=service, allow_pending_reload=owned)
             except (OSError, ValueError, KeyError) as error:
                 message = str(error) if isinstance(error, ValueError) else "Could not verify provider files or service ownership."
                 return dict(state, ownership="sparkwerx" if owned else "unknown", message=message)
             if found != installed:
                 return dict(state, message="The management installation changed during inspection. Repeat the plan.")
+            if owned and service["NeedDaemonReload"] == "yes":
+                return dict(state, status="changes", message="Reload systemd and verify the pinned management unit before enrollment.")
             if not found:
                 if not Path("/dev/net/tun").is_char_device():
                     return dict(state, message="The kernel tunnel device /dev/net/tun is unavailable.")

@@ -230,6 +230,14 @@ class ManagementPlanTests(unittest.TestCase):
         self.tunnel.rmdir()
         self.assertEqual(local.inspect()["status"], "changes")
 
+    def test_owned_pending_reload_previews_repair_only_after_integrity_checks(self):
+        self.installed_release()
+        self.service["NeedDaemonReload"] = "yes"
+        self.assertEqual(local.inspect()["status"], "changes")
+        (self.base / "tailscaled").write_bytes(b"different")
+        self.assertEqual(local.inspect()["status"], "insufficient")
+        self.run.assert_not_called()
+
     def test_broken_systemd_read_is_not_an_empty_host(self):
         with patch.object(local.bootstrap, "system_state", side_effect=ValueError("no system bus")):
             self.assertEqual(local.apply()["status"], "insufficient")
