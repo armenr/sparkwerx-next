@@ -20,6 +20,33 @@ The default schedule checks daily at 09:00 UTC and catches up after downtime. Th
 
 To change policy or remove the schedule, run `sudo "$fw" schedule disable`. It checks whether the service has finished before removing its timer, autostart entry and Nix GC root. The local update receipt survives schedule removal. An unresolved flash or activation still needs reconciliation.
 
+## Authorize updates for the current membership
+
+First-run checks, the check-only timer and notifications work before any update allowance is granted. To permit an attended or automatic update, use the installed `$fw` executable from the build above. Its absolute path under `/nix/store` selects the isolated launcher and pinned operator code. Run the plan while logged in as the ordinary Unix account that completed the setup wizard on this Spark.
+
+**Standalone Spark.** Once the wizard has verified the standalone role, preview and authorize that local account.
+
+```sh
+owner=$(id -un)
+"$fw" access plan --owner "$owner"
+sudo "$fw" access allow --owner "$owner"
+```
+
+**Verified pair.** First run `sudo "$fw" refresh` on **both** nodes so each has a report its sibling can read. Then run the following commands independently on each node. Set `peer` to the ordinary account authorized on the *other* node and its full, lowercase Tailscale DNS name. Use that node’s actual login even if the two Unix usernames differ.
+
+```sh
+owner=$(id -un)
+peer='operator@other-spark.example-tailnet.ts.net'
+"$fw" access plan --owner "$owner" --peer "$peer"
+sudo "$fw" access allow --owner "$owner" --peer "$peer"
+```
+
+Recovery assurance defaults to off. After physically confirming the console or recovery route for the node in front of you, repeat its plan and allow commands with `--recovery-ready` appended to each. This assurance is required before dispatch, and a rolling pair update requires it on both members. A first cluster member awaiting its sibling, or a joining member awaiting mutual qualification, can keep checking and notifying until the wizard verifies the pair.
+
+The allowance binds the approved local account and management identities to the membership observed by the wizard. The firmware service rechecks that membership before dispatch. A root-owned permission marker in `status.json` identifies the binding. Its private policy lives in a matching root-owned file with mode `0600`. Each authorization change uses local sudo. Peer observations run as ordinary users through their existing management access.
+
+**Before changing roles or replacing a sibling**, choose a time outside the automatic maintenance window. Reconcile any open grant or unfinished update on its original members, including an expired grant. An expired grant can still be awaiting the target’s acknowledgment. Run `sudo "$fw" reconcile` on the target, then on the old coordinator, and check both reports. Once the coordinator reports no open grant and both receipts are absent or terminal (`verified` or `declined`), run `sudo "$fw" access hold` on the **old coordinator first**, then on its sibling. On a standalone Spark, run the hold locally. Discovery and the check-only notifications continue during the hold. Keep the old management endpoints reachable through the change so each can verify retirement of the previous allowance. After the wizard verifies the new membership, repeat the appropriate plan and allow sequence.
+
 ## Apply one offered release
 
 Use the device ID and version printed by `check`. Save work, drain applications, verify stable power, and make sure the local console or recovery route is available. Keep the system powered while the factory daemon writes firmware. The firmware flow updates one device per operation. DGX Dashboard remains the interface for releases requiring steps or privileges outside this workflow.
@@ -67,7 +94,7 @@ First-run discovery needs no topology and installs no persistent state. The firm
 | `local_account`, `recovery_ready` | Ordinary local operator account and a boolean confirming a usable recovery route. Standalone qualification runs the shipped numerical CUDA worker locally. |
 | Pair fields | `coordinator_id`, `peer_id`, `local_destination`, `peer_destination` (each `USER@TAILSCALE-NAME`) and physical `port` (0 or 1). The coordinator must be one of the two members. |
 
-The fleet owner revalidates both physical identities and invalidates old membership on join, recovery or drift. Reconcile an open grant or nonterminal receipt on both nodes before changing coordinator or membership. The canonical access adapter can register `firmware access plan|allow|hold` through its own `add_arguments` and `dispatch` functions. For new pair grants its public permission marker must identify the same member, bind to the verified membership generation and report `held=false`. A held peer can still provide a terminal receipt. Automatic access drops to the verified ordinary local account before connecting to an ordinary remote account. A fixed read-only helper checks root ownership and file permissions on the peer. Existing management access must already be authorized. An unreachable peer preserves the local report and postpones the update.
+The access adapter registers its commands through `add_arguments` and `dispatch`. For a new pair grant, the public permission marker must identify the same member, bind to the verified membership generation and report `held=false`. A held peer can still provide a terminal receipt. A fixed read-only helper checks root ownership and file permissions on the peer. An unreachable peer preserves the local report and postpones the update.
 
 The package owns the controller, timer and graphical launcher. NVIDIA’s factory OS owns its firmware daemon, signing policy and hardware plugins. SparkWerx uses the local factory client ABI rather than installing another daemon over it. The adapter was exercised with Ubuntu Noble ARM64 fwupd 1.9.16 and 2.0.20. Recheck the factory and upstream versions when qualifying a new release. [Ubuntu factory distribution package](https://packages.ubuntu.com/noble-updates/fwupd) · [Upstream releases](https://github.com/fwupd/fwupd/releases)
 
