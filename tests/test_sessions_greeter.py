@@ -1,0 +1,255 @@
+"""Exercise local greeter ownership without changing the host display manager."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+
+from sessions import greeter
+
+
+BUNDLE = "/nix/store/" + "7" * 32 + "-sparkwerx-session-greeter-1.7.1"
+GUI = "/nix/store/" + "6" * 32 + "-noctalia-greeter-1.7.1/bin/noctalia-greeter-session"
+FACTORY = "/usr/lib/systemd/system/gdm.service"
+PAM_BYTES = b"#%PAM-1.0\n@include login\n"
+
+
+class Fixture(greeter.Host):
+    def __init__(self, root):
+        super().__init__(root, os.geteuid())
+        self.events = []
+        self.running = {"gdm.service"}
+        self.timers = set()
+        self.fail_start = False
+        self.boot_id = "1" * 32
+        self.active_login = {}
+        self.console_busy = False
+        self.registration_ready = True
+        for item in (greeter.GCREL.parent, greeter.SELECTOR.parent, greeter.PAM[0].parent,
+                     greeter.STATE.parent, greeter.LOCK.parent, greeter.NATIVE_SELECTOR.parent):
+            self.path(item).mkdir(parents=True, exist_ok=True)
+        self.path(greeter.SELECTOR).symlink_to(FACTORY)
+        self.path(greeter.NATIVE_SELECTOR).write_text(greeter.GDM_EXEC + "\n")
+        self.path("/etc/pam.d/login").write_bytes(PAM_BYTES)
+        stock = self.path("/usr/share/wayland-sessions/ubuntu.desktop")
+        stock.parent.mkdir(parents=True)
+        stock.write_text("[Desktop Entry]\nName=Ubuntu\nType=Application\nExec=/usr/bin/gnome-session --session=ubuntu\n")
+        store = self.path(BUNDLE)
+        store.mkdir(parents=True)
+        for name in greeter.SUPPORTED[1:]:
+            target = store / name
+            target.write_text("[Desktop Entry]\nName=SparkWerx desktop\nType=Application\nExec=/nix/store/session/bin/start\n")
+            stock.with_name(name).symlink_to(target)
+        package_dir = store / "share/sparkwerx"
+        (package_dir / "pam").mkdir(parents=True)
+        for name in ("user", "greeter"):
+            (package_dir / "pam" / name).write_bytes(PAM_BYTES)
+        (package_dir / "greeter.json").write_text(f'{{"schema":1,"greeter":"{GUI}"}}')
+        executable = self.path(GUI)
+        executable.parent.mkdir(parents=True)
+        executable.touch(mode=0o755)
+
+    def platform(self):
+        pass
+
+    def boot(self):
+        return self.boot_id
+
+    def identity(self):
+        self.events.append("identity")
+
+    def idle(self):
+        greeter.require(not self.console_busy, "close the desktop first")
+
+    def settled_registration(self):
+        greeter.require(self.registration_ready, "finish or recover native session registration before switching greeters")
+
+    def session(self, identifier):
+        self.assert_session(identifier)
+        return self.active_login
+
+    def assert_session(self, identifier):
+        greeter.require(identifier == "c5", "unexpected session in fixture")
+
+    def unit(self, name):
+        if name == "display-manager.service":
+            name = Path(self.link(greeter.SELECTOR)).name
+        if name == "gdm.service":
+            fragment = FACTORY
+        elif name == greeter.UNIT and self.path(greeter.UNIT_PATH).exists():
+            fragment = str(self.path(greeter.UNIT_PATH))
+        elif name.endswith(".timer") and name in self.timers:
+            return {"LoadState": "loaded", "ActiveState": "active", "SubState": "waiting"}
+        else:
+            return {"LoadState": "not-found", "ActiveState": "inactive"}
+        return {"Id": name, "LoadState": "loaded", "FragmentPath": fragment,
+                "ActiveState": "active" if name in self.running else "inactive"}
+
+    def command(self, program, *args, check=True):
+        if program == "/lib/ld-linux-aarch64.so.1":
+            return "libpam.so.0 => /lib/aarch64-linux-gnu/libpam.so.0"
+        if program == "/usr/bin/systemd-run":
+            unit = next(value.split("=", 1)[1] for value in args if value.startswith("--unit="))
+            self.events.append("arm")
+            self.timers.add(unit + ".timer")
+            return ""
+        self.events.append(args)
+        if args == ("get-default",):
+            return "graphical.target"
+        if args == ("daemon-reload",):
+            return ""
+        if args == ("start", greeter.UNIT):
+            if not self.timer_waiting(self.record()):
+                raise AssertionError("no recovery timer before GDM is stopped")
+            self.running.discard("gdm.service")
+            if self.fail_start:
+                raise greeter.GreeterError("simulated greetd failure after GDM stop")
+            self.running.add(greeter.UNIT)
+            return ""
+        if args[0] == "start":
+            self.running.add(args[1])
+            return ""
+        if args[0] == "stop":
+            self.running.discard(args[1])
+            self.timers.discard(args[1])
+            return ""
+        raise AssertionError((program, args, check))
+
+    def physical_login(self):
+        self.active_login = {"Seat": "seat0", "Class": "user", "Remote": "no", "VTNr": "1", "Active": "yes",
+                             "Service": greeter.USER_PAM, "Scope": "session-c5.scope", "Name": "operator",
+                             "User": "1000", "Type": "wayland"}
+
+
+class GreeterTest(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.host = Fixture(Path(directory))
+
+    def main(self, *args):
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = greeter.main(args, self.host)
+        return code, out.getvalue(), err.getvalue()
+
+    def trial(self):
+        code, _, error = self.main("apply", "--bundle", BUNDLE, "--console-ready")
+        self.assertEqual(code, 0, error)
+        return self.host.record()
+
+    def assert_restored(self):
+        self.assertIsNone(self.host.record())
+        self.assertEqual(self.host.link(greeter.SELECTOR), FACTORY)
+        self.assertEqual(self.host.regular(greeter.NATIVE_SELECTOR), b"/usr/sbin/gdm3\n")
+        self.assertEqual(self.host.running, {"gdm.service"})
+        self.assertEqual(self.host.timers, set())
+        for path in (*greeter.MANAGED, greeter.GCREL):
+            self.assertFalse(os.path.lexists(self.host.path(path)))
+
+    def test_preview_never_installs_pam_unit_or_accounts(self):
+        status, message, error = self.main("plan", "--bundle", BUNDLE)
+        self.assertEqual(status, 0, error)
+        self.assertIn("Ubuntu GDM is active", message)
+        self.assertNotIn("identity", self.host.events)
+        self.assertFalse(self.host.path(greeter.STATE).exists())
+
+    def test_activation_refuses_an_interrupted_registration(self):
+        self.host.registration_ready = False
+        status, _, error = self.main("apply", "--bundle", BUNDLE, "--console-ready")
+        self.assertEqual(status, 1)
+        self.assertIn("registration", error)
+        self.assertFalse(self.host.path(greeter.STATE).exists())
+
+    def test_trial_generated_configs_and_rollback_worker(self):
+        record = self.trial()
+        self.assertEqual(self.host.link(greeter.SELECTOR), FACTORY)
+        self.assertEqual(self.host.running, {greeter.UNIT})
+        self.assertEqual(self.host.link(greeter.GCREL), BUNDLE)
+        self.assertIn("trial active", self.main("status")[1])
+        config = tomllib.loads(self.host.regular(greeter.CONFIG).decode())
+        self.assertEqual(config["terminal"], {"vt": 1, "switch": True})
+        self.assertNotIn("initial_session", config)
+        self.assertEqual(config["general"]["service"], greeter.USER_PAM)
+        self.assertEqual(config["default_session"]["service"], greeter.GREETER_PAM)
+        self.assertIn("XDG_DATA_DIRS=/usr/local/share:/usr/share", config["default_session"]["command"])
+        self.assertEqual(config["default_session"]["user"], greeter.USER)
+        worker = subprocess.run([sys.executable, "-I", "-B", str(self.host.path(greeter.WORKER)), "--help"],
+                                cwd=self.host.root, check=True, text=True, capture_output=True)
+        self.assertIn("sparkwerx sessions greeter", worker.stdout)
+        self.assertNotEqual(record["id"], "f" * 32)
+        self.assertEqual(self.main("_rollback", "f" * 32)[0], 0)
+        self.assertEqual(self.host.running, {greeter.UNIT})
+        self.assertEqual(self.main("_rollback", record["id"])[0], 0)
+        self.assert_restored()
+
+    def test_confirm_rejects_remote_tty_and_another_login_manager(self):
+        self.trial()
+        for key, wrong in (("Remote", "yes"), ("Type", "tty"), ("VTNr", "2"),
+                           ("User", "998"), ("Service", "gdm-password")):
+            with self.subTest(key=key):
+                self.host.physical_login()
+                self.host.active_login[key] = wrong
+                self.assertEqual(self.main("confirm", "--session-id", "c5")[0], 1)
+                self.assertEqual(self.host.link(greeter.SELECTOR), FACTORY)
+        self.assertEqual(self.host.record()["phase"], "trial")
+
+    def test_confirmed_alias_and_manual_factory_return(self):
+        record = self.trial()
+        self.host.physical_login()
+        self.assertEqual(self.main("confirm", "--session-id", "c5")[0], 0)
+        self.assertEqual(self.host.link(greeter.SELECTOR), greeter.UNIT)
+        self.assertEqual(self.host.regular(greeter.NATIVE_SELECTOR), b"/usr/sbin/gdm3\n")
+        self.assertEqual(self.host.record()["phase"], "confirmed")
+        self.assertEqual(self.host.record()["proof"], {
+            "seat": "seat0", "vt": 1, "type": "wayland", "pam": greeter.USER_PAM,
+        })
+        with self.assertRaisesRegex(greeter.GreeterError, "registered session set"):
+            greeter.require_registration_idle(self.host)
+        self.assertEqual(self.main("_rollback", record["id"])[0], 0)
+        self.assertEqual(self.host.running, {greeter.UNIT})
+        self.host.console_busy = True
+        self.assertEqual(self.main("rollback")[0], 1)
+        self.host.console_busy = False
+        self.assertEqual(self.main("rollback")[0], 0)
+        self.assert_restored()
+        greeter.require_registration_idle(self.host)
+
+    def test_immediate_failure_rolls_back_after_gdm_stopped(self):
+        self.host.fail_start = True
+        code, _, error = self.main("apply", "--bundle", BUNDLE, "--console-ready")
+        self.assertEqual(code, 1)
+        self.assertIn("simulated greetd failure", error)
+        self.assert_restored()
+
+    def test_unconfirmed_reboot_keeps_gdm_and_cleanup_is_repeatable(self):
+        self.trial()
+        self.host.boot_id = "2" * 32
+        self.host.running = {"gdm.service"}
+        self.host.timers.clear()
+        self.host.physical_login()
+        self.assertEqual(self.main("confirm", "--session-id", "c5")[0], 1)
+        self.assertIn("Ubuntu GDM is active and selected following reboot", self.main("status")[1])
+        self.assertEqual(self.main("rollback")[0], 0)
+        self.assert_restored()
+
+    def test_foreign_pam_policy_and_foreign_alias_are_never_replaced(self):
+        pam = self.host.path(greeter.PAM[0])
+        pam.write_text("foreign PAM rules")
+        self.assertEqual(self.main("apply", "--bundle", BUNDLE, "--console-ready")[0], 1)
+        self.assertEqual(pam.read_text(), "foreign PAM rules")
+        pam.unlink()
+        self.trial()
+        selector = self.host.path(greeter.SELECTOR)
+        selector.unlink()
+        selector.symlink_to("lightdm.service")
+        self.assertEqual(self.main("rollback")[0], 1)
+        self.assertEqual(self.host.link(greeter.SELECTOR), "lightdm.service")
+
+
+if __name__ == "__main__":
+    unittest.main()
