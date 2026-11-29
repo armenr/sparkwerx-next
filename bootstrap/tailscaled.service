@@ -1,0 +1,20 @@
+[Unit]
+Description=SparkWerx Tailscale management on the kernel tunnel
+Documentation=https://tailscale.com/docs/
+Wants=network-pre.target
+After=network-pre.target NetworkManager.service systemd-resolved.service
+
+[Service]
+Type=notify
+ExecStart=/opt/sparkwerx-tailscale/tailscaled --tun=tailscale0 --statedir=/var/lib/sparkwerx-tailscale --socket=/run/tailscale/tailscaled.sock
+ExecStopPost=/opt/sparkwerx-tailscale/tailscaled --tun=tailscale0 --statedir=/var/lib/sparkwerx-tailscale --cleanup
+Restart=on-failure
+RuntimeDirectory=tailscale
+RuntimeDirectoryMode=0755
+StateDirectory=sparkwerx-tailscale
+StateDirectoryMode=0700
+CacheDirectory=sparkwerx-tailscale
+CacheDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

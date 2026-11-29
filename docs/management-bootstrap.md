@@ -1,0 +1,36 @@
+# Restore Tailscale management after first boot
+
+The inspected NVIDIA factory recovery image did not include Tailscale. After NVIDIA first boot, confirm ordinary network access and the Unix account you created. Keep the physical console or an independent LAN SSH session open. Use this bootstrap on a clean installation. When a Spark already has working Tailscale, use its existing provider and continue with the [onboarding guide](cluster-onboarding.md).
+
+## Prepare the bundle on the management workstation
+
+From the pinned SparkWerx checkout, run:
+
+```sh
+nix build .#tailscale-bootstrap --out-link result-management
+ls -lh result-management/sparkwerx-management.pyz
+```
+
+Copy just `sparkwerx-management.pyz` to the new Unix account's home directory using a separate USB drive or authenticated LAN SSH. With LAN SSH, confirm the SSH host key against the physical console before the first copy. The target uses its factory Python and systemd. The workstation supplies the package, commands and trusted digests.
+
+1. On the workstation, run `cat result-management/plan.txt`. At the Spark console or in the independent LAN session, change to the directory containing the copied file and paste that command. It checks a temporary private copy against the workstation digest before running the read-only plan. A provider, service override, existing tunnel or earlier enrollment needs its current owner's attention. The bootstrap leaves those in place.
+2. On the workstation, run `cat result-management/apply.txt`. Paste that command on the same Spark when ready to activate its system network service. Sudo stages the bytes in a root-only temporary directory and verifies them before executing isolated Python. If checksum verification fails, recopy the bundle from the pinned workstation output.
+3. On first enrollment, Tailscale displays a private browser URL in that terminal. Open it, select the intended tailnet and complete device approval if required. Tailnet access and SSH policy must permit your workstation identity to reach this Spark and log in as the created Unix user. The new enrollment can receive a suffix on its DNS name if an old registration still exists. Record the **assigned DNS name and stable node ID** printed by the Spark locally. Keep the browser URL, account, DNS name and ID out of repository records. [Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh)
+4. On the workstation, run `python3 -I result-management/sparkwerx-management.pyz --verify`. Enter the created Unix account followed by `@` and the **assigned** DNS name, then the console's stable node ID. The check opens Tailscale SSH, confirms the remote Unix account and compares the remote daemon's own DNS name and stable ID to the console handoff. An older node or a different login fails the check. A stale prior registration can be reviewed separately by its tailnet administrator.
+5. After an ordinary reboot, repeat the workstation verification with the same console identity, then run the [standalone onboarding plan](cluster-onboarding.md#inspect-one-spark). For a pair, continue through the [recovery and rejoin checks](factory-recovery.md#prove-the-cold-start).
+
+An interrupted installation or browser login can resume by repeating the same apply command. Repeating apply on the same installed release verifies the package and active provider. An existing installation from a different release is reported for review. This bootstrap handles the first enrollment and reactivation of its own release.
+
+## Owned host state and rollback
+
+The installer publishes the two pinned binaries and the unit together under root-owned `/opt/sparkwerx-tailscale`. Systemd links `tailscaled.service` in `/etc/systemd/system`, enables it for `multi-user.target` and starts the daemon with kernel tunnel `tailscale0`. The service owns `/run/tailscale`, private state under `/var/lib/sparkwerx-tailscale` and its cache under `/var/cache/sparkwerx-tailscale`. The daemon manages the tunnel, routes and firewall rules it needs for tailnet traffic. First enrollment leaves DNS management with the existing OS configuration. The provider enables Tailscale SSH and pins its client updates to the selected release.
+
+To deactivate, use the console or independent LAN SSH. On the trusted workstation, print `result-management/rollback.txt` and paste the command on the Spark from the directory containing the same bundle. This stops the verified provider and removes its boot activation and unit links. It retains the pinned files and private enrollment for reactivation with the same identity. Deactivation drops access through this tunnel. The bootstrap does not log out the machine or delete a tailnet registration.
+
+The legacy SparkWerx migration handled a different starting point, an existing apt-managed daemon with enrolled state in `/var/lib/tailscale`. It checked provider ownership, kept enrollment private and exercised rollback before replacing the unit. This cold-start path uses those ownership and recovery checks, and creates its own state only on a clean host. The factory workflow does not require the old System Manager generations.
+
+## Pin and platform
+
+On November 29, 2026, the stable ARM64 feed and upstream release both listed Tailscale **1.104.7**. The locked Nixpkgs revision `113c616` also specified 1.104.7. The flake packages the vendor's static ARM64 binaries so the same payload can be prepared on a Mac or Linux workstation and run on DGX OS. Its pinned archive SHA-256, `d6bed2720310b328b861f943d7b4016c5358a9bad60575eb51e8143b79068484`, matched the vendor checksum and the downloaded archive. [Upstream stable feed](https://pkgs.tailscale.com/stable/?mode=json) · [Release](https://github.com/tailscale/tailscale/releases/tag/v1.104.7) · [Vendor checksum](https://pkgs.tailscale.com/stable/tailscale_1.104.7_arm64.tgz.sha256) · [Static installation](https://tailscale.com/docs/install/static)
+
+The Mac built the bundle with Nix and ran seven lifecycle tests. In a network-isolated ARM64 Linux container, both binaries reported 1.104.7, `systemd-analyze verify` accepted the shipped unit, and real `systemctl --root=/ enable` created the expected boot links. Repeated apply preserved the installed executable inode, rollback removed the owned links, and reactivation preserved the fixture's enrollment marker. A symlink through a writable directory was rejected. All three workstation-generated commands rejected a substituted executable archive. The disposable daemon used userspace networking, a simulated service manager and a stubbed enrollment step. The physical cold-start gate is a real kernel tunnel, browser enrollment and successful workstation identity checks before and after reboot.
