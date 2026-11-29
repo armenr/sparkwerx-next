@@ -4,7 +4,7 @@ Start a factory Spark at its terminal after NVIDIA first boot. Once access is es
 
 ## Operator account
 
-Use `sparkle` as the human administrator on every freshly provisioned node. Give each node a distinct hostname. Run the wizard and desktop applications as this ordinary user, and use local `sudo` when a step changes host state. Tailscale SSH uses the operator’s authenticated tailnet identity and the local Unix destination `sparkle@<assigned-DNS-name>`. Each Spark has its own credentials and enrollment.
+Use `sparkle` as the human administrator on every freshly provisioned node. Give each node a distinct hostname. On NVIDIA’s **Information Sharing Settings** screen, switch off optional analytics, usage sharing and crash reporting before continuing. Verify the choices from the installed system after enrollment and reboot. [NVIDIA first boot](https://docs.nvidia.com/dgx/dgx-spark/first-boot.html#what-to-expect-during-setup) Run the wizard and desktop applications as this ordinary user, and use local `sudo` when a step changes host state. Tailscale SSH uses the operator’s authenticated tailnet identity and the local Unix destination `sparkle@<assigned-DNS-name>`. Each Spark has its own credentials and enrollment.
 
 Scheduled work runs under the identity declared by its systemd unit. It needs no separate interactive maintenance login. Home Manager, the GPU runtime and the role records belong to the operator’s account. Keep the surviving member on its verified account throughout a peer recovery. Transition it after rejoin, then check the new SSH login, account-owned state and pair proof.
 
