@@ -24,6 +24,7 @@
         };
       };
       nccl = gpuPackages.callPackage ./nix/nccl.nix { inherit release; };
+      ncclPortable = gpuPackages.callPackage ./nix/nccl-portable.nix { inherit nccl; };
     in
     assert release.schemaVersion == 1;
     {
@@ -31,7 +32,10 @@
         sparkwerx = operatorFor system;
         default = sparkwerx;
         tailscale-bootstrap = nixpkgs.legacyPackages.${system}.callPackage ./nix/tailscale-bootstrap.nix { };
-      } // lib.optionalAttrs (system == "aarch64-linux") { inherit nccl; });
+      } // lib.optionalAttrs (system == "aarch64-linux") {
+        inherit nccl;
+        nccl-portable = ncclPortable;
+      });
 
       apps = eachSystem (system: rec {
         sparkwerx = {
@@ -56,6 +60,7 @@
           '';
         } // lib.optionalAttrs (system == "aarch64-linux") {
           nccl = gpuPackages.callPackage ./nix/check-nccl.nix { inherit nccl release; };
+          nccl-portable = ncclPortable;
         });
     };
 }

@@ -1,0 +1,28 @@
+NCCL 2.32.7 selects a destination object by address family before parsing an
+IB address range. GCC cannot prove its size at the inet_pton call when the
+family and pointer are both runtime arguments. Glibc 2.42 FORTIFY then emits
+a reference to __inet_pton_chk, which Ubuntu 24.04 glibc 2.39 cannot load.
+
+Use the existing typed objects at the call site and keep FORTIFY enabled.
+The caller selects AF_INET or AF_INET6. Both families retain separate storage.
+Apply only to the portable build of upstream revision
+351f33fd087e0c4d0cfb99f1c61dc13da7996c28. Retire when the unpatched build
+passes the bundle ABI ceiling and loads in stock Ubuntu 24.04 system Python.
+
+--- a/src/transport/net_ib/connect.cc
++++ b/src/transport/net_ib/connect.cc
+@@ -180,7 +180,13 @@ static void* envIbAddrRange(sa_family_t af, int* mask) {
+   }
+   *(maskStrPtr++) = '\0';
+ 
+-  if (inet_pton(af, addrStrPtr, ret) == 0) {
++  int parsed = 0;
++  if (af == AF_INET) {
++    parsed = inet_pton(AF_INET, addrStrPtr, &addr);
++  } else if (af == AF_INET6) {
++    parsed = inet_pton(AF_INET6, addrStrPtr, &addr6);
++  }
++  if (parsed != 1) {
+     INFO(NCCL_INIT | NCCL_NET, "NET/IB: Ip address '%s' is invalid for family %s, ignoring address", addrStrPtr,
+          (af == AF_INET) ? "AF_INET" : "AF_INET6");
+     return NULL;
