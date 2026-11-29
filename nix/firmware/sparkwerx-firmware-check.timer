@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Spark firmware discovery
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 UTC
+Unit=sparkwerx-firmware.service
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
