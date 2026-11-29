@@ -17,6 +17,10 @@ Qualify changes to shared node tools through the standalone path. When a change 
 
 ## GB10 NCCL selection
 
+The workstation flake packages the CLI and its Python interpreter. Its input lock pins the Nixpkgs tree used to build the operator and the native ARM64 NCCL package. The same release manifest drives the node-local venv transaction on factory DGX OS. That transaction deliberately compiles with the installed vendor toolkit, so record the toolkit version and fingerprint each installed binary. A bare factory Spark can participate from its existing Tailscale login.
+
+On a supported workstation, `nix flake check` runs the packaged operator suite. On an ARM64 Linux builder, `nix build .#checks.aarch64-linux.nccl` builds the sandboxed NCCL derivation and checks the library's architecture, embedded GPU target, SONAME and version. This output uses its Nix runtime closure. The factory-compatible venv path has separate hardware acceptance. [Flake outputs](../flake.nix) · [Package override](../nix/nccl.nix)
+
 On November 29, 2026, NVIDIA's latest stable source release was `v2.32.7-1` at `351f33fd087e0c4d0cfb99f1c61dc13da7996c28`. The CUDA 13 PyPI wheel, NVIDIA's Ubuntu 24.04 SBSA index and the Nixpkgs CUDA 13 recipe at `113c616` supplied 2.32.6. SparkWerx builds the pinned 2.32.7 source for `sm_121` against the factory CUDA toolkit, verifies the source SHA-256 before compiling, and installs the library into its own unprivileged venv. The flake and the streamed node installer read the same [release manifest](../nix/release.json). [NVIDIA release](https://github.com/NVIDIA/nccl/releases/tag/v2.32.7-1) · [Exact Nixpkgs recipe](https://github.com/NixOS/nixpkgs/blob/113c61690ba6e41a3ad5d24e97c0e34f87667543/pkgs/development/cuda-modules/packages/nccl.nix)
 
 ## Carrying and retiring patches

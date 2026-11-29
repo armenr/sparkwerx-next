@@ -6,6 +6,8 @@ Set `SPARK_A` in your workstation shell to the destination in `USER@PEER` form. 
 
 ## Inspect one Spark
 
+The release entry point is `nix run . --` followed by the command and its arguments, such as `nix run . -- onboard --plan alice@spark-a`. Use a pinned checkout for delivery and recovery. The workstation supplies its existing authenticated Tailscale CLI on `PATH`. The `./sparkwerx` commands below run the same operator from source with workstation Python 3. The remote installer receives the same release manifest in both cases.
+
 Start with a read-only plan. Check the reported login, OS hostname, DGX OS, running kernel and GB10 GPU. The destination name can differ from the OS hostname.
 
 ```sh

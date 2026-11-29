@@ -2,13 +2,21 @@
 
 SparkWerx commissions one NVIDIA DGX Spark or a directly connected pair over Tailscale SSH. From the management workstation, use `onboard --plan` to inspect, `onboard --apply` to install the pinned NCCL runtime in each user's venv, and `qualify` to run a GPU check. [Onboarding guide](docs/cluster-onboarding.md)
 
+From a checkout on your workstation, run the operator with Nix and your existing Tailscale login. Supply one destination for a standalone Spark or both destinations for a pair.
+
+```sh
+nix run . -- onboard --plan alice@spark-a bob@spark-b
+nix run . -- onboard --apply alice@spark-a bob@spark-b
+nix run . -- onboard --plan alice@spark-a bob@spark-b
+```
+
 A standalone Spark uses its factory CUDA and cuBLAS installation for the local GPU check. Adding a sibling reuses the same per-node setup and adds a two-rank NCCL all-reduce over the existing ConnectX-7 link. Persistent IPv4 configuration is a separate opt-in. [Deployment lifecycle](docs/delivery-proposal.md#deployment-lifecycle)
 
 ## Current work
 
 Both GB10s passed the standalone check and an eight-iteration NCCL 2.32.7 all-reduce over one cable. Both ranks verified 1,048,576 values, and both ConnectX-7 paths carried traffic. The onboarding plan found zero changes when rerun in reverse node order. [Physical commissioning evidence](docs/qualification.md)
 
-The next acceptance steps are an ordinary pilot reboot and a factory recovery followed by rejoining the surviving sibling from the same release. Physical recovery requires the owner's explicit authorization for the selected machine. [Selected delivery, issue #1](https://github.com/armenr/sparkwerx-next/issues/1) · [Recovery guide](docs/factory-recovery.md)
+The pilot also passed an ordinary reboot, a fresh standalone GPU test and a second distributed run driven by the locked flake. The remaining physical milestone is factory recovery and rejoining the surviving sibling from the same release. Recovery requires the owner's explicit authorization for the selected machine. [Selected delivery, issue #1](https://github.com/armenr/sparkwerx-next/issues/1) · [Recovery guide](docs/factory-recovery.md)
 
 Use the public [legacy repository](https://github.com/armenr/sparkwerx) for historical evidence. Its [graphics branch](https://github.com/armenr/sparkwerx/pull/7) and [separate workstation trial](https://github.com/armenr/sparkwerx/pull/8) have evidence beyond its default branch. The workstation trial used a different machine. Neither draft defines the desired state of these two nodes.
 

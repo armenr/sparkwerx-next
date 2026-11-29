@@ -21,3 +21,16 @@ Both ranks verified every element of the reduced vector. Dividing the 32 MiB tim
 The selected interfaces had no assigned IP addresses during the accepted run. The RoCE v2 queue pair could not reach its peer using the default link-local GID. Selecting their common layer-2 RoCE v1 mode and bounding the two ranks' buffers to fit the existing 8 MiB locked-memory limit let both ranks complete with ordinary user privileges. The settings apply only to the short-lived qualification workers.
 
 The subsequent `onboard --plan` with reversed node order reported `Configuration plan: no-change` and a current receipt. The NCCL binaries were built against each Spark's factory CUDA 13.0.88 toolkit in separate user-owned venvs. This observation covers the existing fleet. Repeat the same sequence after the pilot's factory recovery to qualify the cold rejoin.
+
+## After an ordinary pilot reboot
+
+Tailscale SSH reconnected to the pilot with a new kernel boot ID. Its single-node plan verified the existing venv and reported zero changes. Its standalone GPU check verified all 1,048,576 floats. The first pair plan found no current receipt for the new boot.
+
+At revision `528c313`, the Mac ran `nix run . -- onboard --apply` with both destinations. The ranks discovered matching RoCE v2 GIDs at index 3. Each rank reported two NET/IB send and two receive channels, with all 1,048,576 reduced values correct. The slower rank completed eight 4 MiB reductions in 3.098 ms, equivalent to 10.83 GB/s of timed payload per rank.
+
+| Counter increase in bytes | Pilot TX / RX | Sibling TX / RX |
+| --- | --- | --- |
+| First HCA | 18,298,604 / 18,298,520 | 18,298,524 / 18,298,604 |
+| Second HCA | 18,296,716 / 18,296,388 | 18,296,388 / 18,296,716 |
+
+The flake's subsequent reversed-order plan verified both venvs, reported zero configuration changes and found a qualification receipt for the current boot. These short measurements describe the commissioning workload on the observed fabric configurations.

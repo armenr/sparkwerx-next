@@ -26,6 +26,10 @@ The [fleet delivery sequence](../README.md#proposed-delivery-sequence) orders th
 
 ## Deployment lifecycle
 
+**Commissioning decision, November 29, 2026.** The physical pair passed before and after an ordinary pilot reboot. The selected mode changed from layer-2 RoCE v1 to RoCE v2 after reboot. Keep mode discovery and verification with the worker that actually runs the collective. A no-change plan describes configuration; the boot-specific receipt and fresh numerical check describe qualification. The next physical experiment is a cold rejoin with the same release and the sibling as a reference. Kernel and serving experiments follow that comparison. [Hardware evidence](qualification.md)
+
+The flake owns the workstation operator and release manifest. The remote installer owns venv activation. A clean Spark uses its vendor CUDA toolchain to build from the manifest. Qualify the native ARM64 Nix package with its closure separately before selecting it for a deployment. Reuse the same manifest and onboarding entry point across all four scenarios below.
+
 The public preview supports one Spark or one direct pair today. Use these scenarios to design and qualify the provisioning work that follows.
 
 | Starting point | Behavior to qualify through the public workflow |
