@@ -146,6 +146,7 @@ class Host:
             except FileExistsError:
                 pass
             else:
+                path.chmod(0o755)
                 sync_directory(path.parent)
         info = path.lstat()
         require(stat.S_ISDIR(info.st_mode) and info.st_uid == self.owner
@@ -186,7 +187,7 @@ class Host:
             return None
         record = json.loads(data)
         require(isinstance(record, dict) and record.get("version") == 1
-                and record.get("phase") in ("armed", "ready", "settled")
+                and record.get("phase") in ("armed", "ready", "rolling-back", "settled")
                 and record.get("origin") in MODES and record.get("destination") in MODES
                 and record["origin"] != record["destination"]
                 and hex_value(record.get("id"), 32) and hex_value(record.get("boot"), 32)
@@ -378,8 +379,12 @@ ExecStart={PYTHON} -I -B {self.worker} _rollback {record['id']}
                          PYTHON, "-I", "-B", str(self.worker), "_apply", record["id"])
             return True
 
-    def transition(self, desired, factory_default):
+    def transition(self, desired, factory_default, *, recovering=False):
         current, target = self.surfaces(factory_default)
+        if recovering:
+            # An interrupted switch can leave our on-disk target changes newer
+            # than the manager graph. Surface ownership has been checked first.
+            self.systemctl("daemon-reload")
         self.vendor_graphics()
         target_path = self.units / TARGET
         if desired == HEADLESS:
@@ -426,7 +431,9 @@ ExecStart={PYTHON} -I -B {self.worker} _rollback {record['id']}
         self.disarm(record, rollback_worker=rollback_worker)
 
     def restore(self, record, *, rollback_worker=False):
-        self.transition(record["origin"], record["factory_default"])
+        if record["phase"] != "rolling-back":
+            self.save(dict(record, phase="rolling-back"))
+        self.transition(record["origin"], record["factory_default"], recovering=True)
         self.verify_transaction(record, record["origin"], same_boot=False)
         self.settle(record, record["origin"], rollback_worker=rollback_worker)
 
@@ -471,6 +478,9 @@ ExecStart={PYTHON} -I -B {self.worker} _rollback {record['id']}
             if worker is not None and self.regular(self.units / ROLLBACK) == files[self.units / ROLLBACK]:
                 self.systemctl("daemon-reload")
                 self.guard_unit(ROLLBACK)
+                # Publish the rollback decision before handing it to systemd.
+                # A queued apply or confirm must honor it even if scheduling fails.
+                self.save(dict(record, phase="rolling-back"))
                 self.systemctl("start", "--no-block", ROLLBACK)
                 return True
             # Guard installation was interrupted before the detached worker
@@ -485,7 +495,7 @@ def digest(data):
 
 
 def pending(record):
-    return record is not None and record["phase"] in ("armed", "ready")
+    return record is not None and record["phase"] != "settled"
 
 
 def require_quiescent(host=None):

@@ -4,6 +4,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import BytesIO, StringIO
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,7 @@ class FixtureHost(mode.Host):
         self.fail_after_start = False
         self.kms_pending = False
         self.timer_state = "waiting"
+        self.graph_needs_reload = False
 
     def platform(self):
         pass
@@ -45,9 +47,10 @@ class FixtureHost(mode.Host):
             fragment = f"/usr/lib/systemd/system/{name}"
         else:
             fragment = str(managed) if managed.is_file() else ""
+        need_reload = self.graph_needs_reload and name in mode.GRAPHICS
         return mode.Unit(name, "loaded" if fragment else "not-found",
                          "active" if name in self.active_units else "inactive", fragment,
-                         self.invocations.get(name, ""), "no", self.dropins.get(name, ""),
+                         self.invocations.get(name, ""), "yes" if need_reload else "no", self.dropins.get(name, ""),
                          self.queue.get(name, "0"), self.timer_state if name == mode.TIMER else "")
 
     def command(self, program, *args, check=True):
@@ -64,7 +67,10 @@ class FixtureHost(mode.Host):
             return "enabled" if (self.wants / mode.TIMER).is_symlink() else "disabled"
         if args == ("is-system-running",):
             return "running"
-        if args == ("daemon-reload",) or args == ("start", "--no-block", mode.ROLLBACK):
+        if args == ("daemon-reload",):
+            self.graph_needs_reload = False
+            return ""
+        if args == ("start", "--no-block", mode.ROLLBACK):
             return ""
         if args[0] == "start":
             if mode.TARGET in args[1:]:
@@ -167,6 +173,25 @@ class DesktopModeTest(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.host.default))
         self.assert_disarmed()
 
+    def test_rollback_reloads_a_graph_left_stale_during_staging(self):
+        identifier = self.launch("headless")
+        (self.host.units / mode.TARGET).write_bytes(mode.TARGET_UNIT)
+        self.host.default.symlink_to(mode.TARGET)
+        self.host.graph_needs_reload = True
+        self.host.run_worker("_rollback", identifier)
+        self.assertEqual(self.host.record()["mode"], "factory")
+        self.assertFalse(os.path.lexists(self.host.default))
+        self.assert_disarmed()
+
+    def test_restrictive_root_umask_does_not_hide_the_unprivileged_journal(self):
+        before = os.umask(0o077)
+        try:
+            self.launch("headless")
+        finally:
+            os.umask(before)
+        self.assertEqual(stat.S_IMODE(self.host.state.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(self.host.journal.stat().st_mode), 0o644)
+
     def test_failed_switch_recovers_when_runtime_changed_before_the_error(self):
         identifier = self.launch("headless")
         self.host.fail_after_start = True
@@ -232,6 +257,25 @@ class DesktopModeTest(unittest.TestCase):
             self.assertEqual(self.main("apply", "headless")[0], 1)
         self.assertTrue(mode.pending(self.host.record()))
         self.assertEqual(self.main("rollback")[0], 0)
+        self.assertEqual(self.host.record()["mode"], "factory")
+        self.assert_disarmed()
+
+    def test_manual_rollback_preempts_a_previously_queued_apply(self):
+        identifier = self.launch("headless")
+        self.assertEqual(self.main("rollback")[0], 0)
+        self.host.run_worker("_apply", identifier)
+        self.assertFalse(os.path.lexists(self.host.default))
+        self.assertTrue(set(mode.GRAPHICS).issubset(self.host.active_units))
+        self.host.run_worker("_rollback", identifier)
+        self.assertEqual(self.host.record()["mode"], "factory")
+        self.assert_disarmed()
+
+    def test_accepted_manual_rollback_cannot_be_overridden_by_confirmation(self):
+        identifier = self.launch("headless")
+        self.host.run_worker("_apply", identifier)
+        self.assertEqual(self.main("rollback")[0], 0)
+        self.assertNotEqual(self.main("confirm")[0], 0)
+        self.host.run_worker("_rollback", identifier)
         self.assertEqual(self.host.record()["mode"], "factory")
         self.assert_disarmed()
 
