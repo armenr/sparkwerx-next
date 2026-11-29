@@ -1,4 +1,4 @@
-{ lib, stdenvNoCC, python3, makeWrapper, curl, gnupg, releaseSource }:
+{ lib, stdenvNoCC, python3, makeWrapper, curl, gnupg, gitMinimal, releaseSource }:
 
 stdenvNoCC.mkDerivation {
   name = "sparkwerx";
@@ -26,7 +26,8 @@ stdenvNoCC.mkDerivation {
     ln -s ${releaseSource} "$out/share/sparkwerx/release-source"
     patchShebangs "$out/share/sparkwerx/sparkwerx"
     ln -s "$out/share/sparkwerx/sparkwerx" "$out/bin/sparkwerx"
-    wrapProgram "$out/bin/sparkwerx" --suffix PATH : ${lib.makeBinPath [ curl gnupg ]}
+    wrapProgram "$out/bin/sparkwerx" --run \
+      'if [ "$1" = audit ]; then export PATH="${lib.makeBinPath [ curl gnupg gitMinimal ]}:$PATH"; fi'
     runHook postInstall
   '';
 
