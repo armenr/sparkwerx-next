@@ -1,0 +1,330 @@
+"""Activate the flake's ARM64 Tailscale provider on a factory DGX Spark."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+
+BASE = Path("/opt/sparkwerx-tailscale")
+UNIT = "tailscaled.service"
+SYSTEM = Path("/etc/systemd/system")
+STATE = Path("/var/lib/sparkwerx-tailscale")
+TUNNEL = Path("/sys/class/net/tailscale0")
+FILES = {"tailscale": 0o755, "tailscaled": 0o755, UNIT: 0o644}
+SYSTEMCTL = "/usr/bin/systemctl"
+PATH = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin:/snap/bin"
+
+
+def secure(path, kind):
+    info = path.lstat()
+    if not kind(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise ValueError(f"Expected a root-owned protected path at {path}")
+
+
+def secure_parents(path):
+    for directory in reversed(path.parents):
+        secure(directory, stat.S_ISDIR)
+
+
+def exists(path):
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def own_unit_link(path):
+    return path.is_symlink() and path.readlink() == BASE / UNIT
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def system_state():
+    keys = ("LoadState", "FragmentPath", "DropInPaths", "ActiveState", "MainPID", "UnitFileState",
+            "ControlGroup", "NeedDaemonReload")
+    cmd = [SYSTEMCTL, "show", "--all", UNIT, "--property=" + ",".join(keys)]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    values = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    if result.returncode in (0, 4) and values.get("LoadState") == "not-found":
+        if values.get("FragmentPath"):
+            raise ValueError("Systemd returned inconsistent management service ownership")
+        # Systemd versions can omit service-specific properties on an absent unit.
+        return {"FragmentPath": "", "DropInPaths": "", "ActiveState": "inactive", "MainPID": "0",
+                "UnitFileState": "", "ControlGroup": "", "NeedDaemonReload": "no", **values}
+    if set(keys) != set(values) or result.returncode:
+        raise ValueError("Could not inspect the current systemd service")
+    return values
+
+
+def live_daemons():
+    result = subprocess.run(["/usr/bin/pgrep", "-x", "tailscaled"], capture_output=True, text=True, timeout=5)
+    if result.returncode not in (0, 1):
+        raise ValueError("Could not identify running Tailscale daemons")
+    return set(result.stdout.split())
+
+
+def inspect(pin, require_loaded=False):
+    secure_parents(BASE)
+    secure_parents(SYSTEM / UNIT)
+    owned = exists(BASE)
+    if owned:
+        secure(BASE, stat.S_ISDIR)
+        if {p.name for p in BASE.iterdir()} != set(FILES):
+            raise ValueError("Existing provider directory differs from this release")
+        for name, mode in FILES.items():
+            path = BASE / name
+            secure(path, stat.S_ISREG)
+            with path.open("rb") as stream:
+                if (stat.S_IMODE(path.stat().st_mode) != mode
+                        or hashlib.file_digest(stream, "sha256").hexdigest() != pin["files"][name]):
+                    raise ValueError("Existing provider contents differ from this release")
+    service = system_state()
+    for link in (SYSTEM / UNIT, SYSTEM / "multi-user.target.wants" / UNIT):
+        if exists(link.parent):
+            secure(link.parent, stat.S_ISDIR)
+        if exists(link) and (not owned or not own_unit_link(link)):
+            raise ValueError("The management unit name is already owned by another provider")
+    fragment = service["FragmentPath"]
+    owned_fragment = (fragment == str(BASE / UNIT)
+                      or fragment == str(SYSTEM / UNIT) and own_unit_link(SYSTEM / UNIT))
+    if (service["LoadState"] != "not-found"
+            and (not owned or service["LoadState"] != "loaded" or not owned_fragment)) or service["DropInPaths"]:
+        raise ValueError("An existing systemd provider or override needs operator review")
+    if service["LoadState"] == "loaded" and service["NeedDaemonReload"] != "no":
+        raise ValueError("The loaded service differs from its on-disk systemd configuration")
+    if require_loaded and service["LoadState"] != "loaded":
+        raise ValueError("Systemd did not load the pinned management unit")
+
+    if any(shutil.which(name, path=PATH) for name in ("tailscale", "tailscaled")):
+        raise ValueError("An existing Tailscale installation needs operator review")
+    foreign = [Path("/var/lib/tailscale"), Path("/etc/default/tailscaled"), Path("/etc/tailscale")]
+    foreign.extend(Path(directory) / UNIT for directory in
+                   ("/usr/lib/systemd/system", "/usr/local/lib/systemd/system", "/run/systemd/system"))
+    if not owned:
+        foreign += [STATE, Path("/var/cache/sparkwerx-tailscale")]
+    active = service["ActiveState"] == "active"
+    pids = live_daemons()
+    if not active and pids or active and service["MainPID"] not in pids:
+        raise ValueError("A running Tailscale daemon has a different owner")
+    for pid in pids - {service["MainPID"]}:
+        # Tailscale SSH can spawn children of the daemon in its systemd cgroup.
+        try:
+            memberships = (Path("/proc") / pid / "cgroup").read_text().splitlines()
+        except FileNotFoundError:
+            continue
+        group = service["ControlGroup"]
+        if not group or not any(line == "0::" + group or line.startswith("0::" + group + "/")
+                                for line in memberships):
+            raise ValueError("A running Tailscale daemon has a different owner")
+    if not active:
+        foreign += [TUNNEL, Path("/run/tailscale")]
+    elif not owned or service["MainPID"] == "0":
+        raise ValueError("Could not identify the running Tailscale service")
+    elif os.geteuid() == 0 and (Path("/proc") / service["MainPID"] / "exe").resolve() != BASE / "tailscaled":
+        raise ValueError("The running daemon differs from the managed executable")
+    if any(exists(path) for path in foreign):
+        raise ValueError("An existing tunnel, daemon state or enrollment needs operator review")
+    for directory in (STATE, Path("/var/cache/sparkwerx-tailscale"), Path("/run/tailscale")):
+        secure_parents(directory)
+        if exists(directory):
+            secure(directory, stat.S_ISDIR)
+    return owned, active, service["UnitFileState"] == "enabled"
+
+
+def install(bundle, pin):
+    with tempfile.TemporaryDirectory(dir=BASE.parent, prefix=".sparkwerx-tailscale-") as stage:
+        dest = Path(stage) / BASE.name
+        dest.mkdir(mode=0o755)
+        dest.chmod(0o755)
+        for name, mode in FILES.items():
+            path = dest / name
+            with bundle.open(name) as incoming, path.open("xb") as out:
+                shutil.copyfileobj(incoming, out)
+                os.fchmod(out.fileno(), mode)
+                out.flush()
+                os.fsync(out.fileno())
+            with path.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != pin["files"][name]:
+                    raise ValueError("Provider payload failed verification")
+        sync_dir(dest)
+        sync_dir(dest.parent)
+        dest.rename(BASE)
+        sync_dir(BASE.parent)
+        sync_dir(Path(stage))
+
+
+def tail_json(*args):
+    # Both commands return private state. Only individual fields are consumed.
+    result = subprocess.run([BASE / "tailscale", *args], capture_output=True, timeout=10)
+    if result.returncode:
+        raise ValueError("The local Tailscale daemon did not confirm its state")
+    data = json.loads(result.stdout)
+    if not isinstance(data, dict):
+        raise ValueError("Could not inspect the local Tailscale daemon")
+    return data
+
+
+def ssh_enabled_at_pin():
+    prefs = tail_json("debug", "prefs")
+    return prefs.get("RunSSH") is True and prefs.get("AutoUpdate", {}).get("Apply") is False
+
+
+def enroll():
+    cli = BASE / "tailscale"
+    state = tail_json("status", "--json", "--peers=false")["BackendState"]
+    if state in ("NoState", "NeedsLogin"):
+        # Only this interactive upstream command presents the private login URL.
+        subprocess.run([cli, "up", "--ssh", "--accept-dns=false"], check=True)
+    elif state != "Running":
+        subprocess.run([cli, "up"], check=True)
+    if not ssh_enabled_at_pin():
+        subprocess.run([cli, "set", "--ssh=true", "--auto-update=false"], check=True)
+        if not ssh_enabled_at_pin():
+            raise ValueError("The daemon did not confirm Tailscale SSH and pinned updates")
+    report = tail_json("status", "--json", "--peers=false")
+    if report.get("BackendState") != "Running" or not TUNNEL.exists():
+        raise ValueError("Kernel Tailscale login is incomplete. Keep the console and retry apply.")
+    dns, node = enrollment_identity(report["Self"])
+    print("Private workstation handoff")
+    print("Assigned DNS name:", dns)
+    print("Stable node ID:", node)
+
+
+def enrollment_identity(node):
+    if not isinstance(node, dict) or not isinstance(node.get("DNSName"), str):
+        raise ValueError("The daemon did not provide a valid DNS name")
+    dns = node["DNSName"].removesuffix(".").lower()
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    ident = node.get("ID")
+    if (len(dns) > 253 or "." not in dns or not all(re.fullmatch(label, p) for p in dns.split("."))
+            or not isinstance(ident, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", ident)):
+        raise ValueError("The daemon did not provide a valid DNS name and stable node ID")
+    return dns, ident
+
+
+def verify_handoff(destination, expected_id):
+    account, _, host = destination.partition("@")
+    host, expected_id = enrollment_identity({"DNSName": host, "ID": expected_id})
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", account):
+        raise ValueError("Enter the created Unix account and assigned tailnet DNS name")
+    # Obtain the stable ID from the local daemon on the actual SSH endpoint.
+    # No peer inventory, machine keys or IP addresses leave the remote worker.
+    worker = """import json, os, pwd, subprocess
+r = subprocess.run(['/opt/sparkwerx-tailscale/tailscale', 'status', '--json', '--peers=false'],
+                   check=True, capture_output=True, timeout=10)
+s = json.loads(r.stdout)['Self']
+print(json.dumps([pwd.getpwuid(os.getuid()).pw_name, s['DNSName'], s['ID']]))
+"""
+    result = subprocess.run(["tailscale", "ssh", f"{account}@{host}", "python3 -"],
+                            input=worker, capture_output=True, text=True, timeout=45)
+    if result.returncode:
+        raise ValueError("Tailscale SSH or the remote identity check failed. Check access and device approval.")
+    user, dns, node = json.loads(result.stdout)
+    if user != account or enrollment_identity({"DNSName": dns, "ID": node}) != (host, expected_id):
+        raise ValueError("The remote login or device identity differs from the physical console handoff")
+    print("Verified the intended Unix account and the enrolled Spark over Tailscale SSH.")
+
+
+def manage(bundle, action):
+    pin = json.loads(bundle.read("release.json"))
+    owned, active, enabled = inspect(pin)
+    print("Pinned Tailscale", pin["version"], "installed" if owned else "to install", flush=True)
+    if action == "plan":
+        print("Management service:", "active" if active else "stopped",
+              "and enabled at boot" if enabled else "and disabled at boot")
+        print("Apply enables kernel tailscale0 and tailnet-policy SSH, with local browser approval if needed.")
+        return
+    link = SYSTEM / UNIT
+    if action == "rollback":
+        if not owned:
+            print("No SparkWerx provider to deactivate.")
+            return
+        if active:
+            subprocess.run([SYSTEMCTL, "stop", UNIT], check=True)
+        if enabled or exists(link):
+            # systemctl disable can remove extra links created by another operator.
+            for owned_link in (SYSTEM / "multi-user.target.wants" / UNIT, link):
+                if exists(owned_link):
+                    if not own_unit_link(owned_link):
+                        raise ValueError("The management unit link changed during rollback")
+                    owned_link.unlink()
+                    sync_dir(owned_link.parent)
+            subprocess.run([SYSTEMCTL, "daemon-reload"], check=True)
+        print("Management service deactivated. The pinned files and private enrollment are retained.")
+        return
+    if not owned:
+        install(bundle, pin)
+    if not exists(link):
+        link.symlink_to(BASE / UNIT)
+        sync_dir(SYSTEM)
+    if not enabled or not active:
+        subprocess.run([SYSTEMCTL, "daemon-reload"], check=True)
+        _, active, enabled = inspect(pin, require_loaded=True)
+        if not enabled:
+            subprocess.run([SYSTEMCTL, "--no-reload", "enable", UNIT], check=True)
+        if not active:
+            subprocess.run([SYSTEMCTL, "start", UNIT], check=True)
+        sync_dir(SYSTEM / "multi-user.target.wants")
+    _, active, enabled = inspect(pin, require_loaded=True)
+    if not active or not enabled:
+        raise ValueError("Systemd did not confirm the managed daemon and boot activation")
+    enroll()
+    print("Kernel Tailscale is running. Verify the intended Unix login from the management workstation.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    for action in ("plan", "apply", "rollback", "verify"):
+        modes.add_argument("--" + action, dest="action", action="store_const", const=action)
+    action = parser.parse_args().action
+    if action == "verify":
+        verify_handoff(input("Unix account@assigned DNS name: ").strip(), input("Stable node ID: ").strip())
+        return
+    if platform.system() != "Linux" or platform.machine() != "aarch64":
+        raise ValueError("This provider requires ARM64 Linux on the restored Spark")
+    archive = Path(sys.argv[0]).absolute()
+    if action != "plan":
+        if os.geteuid() != 0 or not sys.flags.isolated:
+            raise ValueError("Use the verified local activation command printed by the workstation build")
+        secure_parents(archive)
+        secure(archive, stat.S_ISREG)
+        if action == "apply" and not Path("/dev/net/tun").is_char_device():
+            raise ValueError("The kernel tunnel device /dev/net/tun is unavailable")
+        os.environ.clear()
+        os.environ.update(HOME="/root", LANG="C")
+        os.chdir("/")
+    os.environ["PATH"] = PATH
+    with zipfile.ZipFile(archive) as bundle:
+        # Lock the protected directory inode. Reading a fresh plan creates no lock file.
+        fd = os.open(BASE.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH if action == "plan" else fcntl.LOCK_EX)
+            manage(bundle, action)
+        finally:
+            os.close(fd)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
+        sys.exit(f"Management bootstrap stopped: {error}")
