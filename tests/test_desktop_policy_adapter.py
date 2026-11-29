@@ -57,7 +57,7 @@ class DesktopPolicyAdapterTests(unittest.TestCase):
 
     def test_cold_plan_and_offline_evaluation_error(self):
         self.selected.return_value = None
-        self.assertEqual(adapter.plan(), "changes")
+        self.assertEqual(adapter.plan(), adapter.setup_artifacts.NEEDS_OUTPUT)
         self.selected.side_effect = ValueError("Locked source unavailable offline.")
         self.assertEqual(adapter.plan(), "insufficient")
         self.assertIn("Locked source unavailable", self.output.getvalue())
@@ -74,7 +74,7 @@ class DesktopPolicyAdapterTests(unittest.TestCase):
 
     def test_inaccessible_kernel_is_not_a_successful_plan(self):
         self.pending = [report(loaded=None)]
-        self.assertEqual(adapter.plan(), "insufficient")
+        self.assertEqual(adapter.plan(), adapter.setup_artifacts.NEEDS_ADMIN)
         self.assertIn("Kernel load state", self.output.getvalue())
         self.assertEqual(self.commands, [[HELPER, "plan"]])
         self.realize.assert_not_called()
@@ -86,18 +86,19 @@ class DesktopPolicyAdapterTests(unittest.TestCase):
         self.assertFalse(self.retained)
 
     def test_privileged_discovery_of_drift_applies_and_rereads(self):
-        self.pending = [report(loaded=None), report("changes", loaded=False), report("applied"), report(loaded=None)]
+        self.pending = [report(loaded=None), report("changes", loaded=False), report("applied"), report(loaded=None), report()]
         self.assertEqual(adapter.apply(), 0)
         self.assertEqual(self.commands, [
             [HELPER, "plan"], ["/usr/bin/sudo", "--", HELPER, "plan"],
-            ["/usr/bin/sudo", "--", HELPER, "apply"], [HELPER, "plan"],
+            ["/usr/bin/sudo", "--", HELPER, "apply"], [HELPER, "plan"], ["/usr/bin/sudo", "--", HELPER, "plan"],
         ])
 
     def test_partial_apply_and_post_apply_drift_fail_closed(self):
         missing = report("changes", disk="absent", loaded=None)
-        self.pending = [missing, report("applied", loaded=None)]
+        self.pending = [missing, report("changes", disk="absent", loaded=False), report("applied", loaded=None)]
         self.assertEqual(adapter.apply(), 1)
-        self.pending = [missing, report("applied"), missing]
+        self.pending = [missing, report("changes", disk="absent", loaded=False), report("applied"), missing,
+                        report("changes", disk="absent", loaded=False)]
         self.assertEqual(adapter.apply(), 1)
         self.assertFalse(self.retained)
 
@@ -111,10 +112,13 @@ class DesktopPolicyAdapterTests(unittest.TestCase):
 
     def test_noninteractive_sudo_uses_existing_authorization(self):
         self.env["SSH_CONNECTION"] = "test session"
-        self.pending = [report("changes", disk="staged", loaded=None), report("applied"), report(loaded=None)]
+        self.pending = [report("changes", disk="staged", loaded=None), report("changes", disk="staged", loaded=False),
+                        report("applied"), report(loaded=None), report()]
         self.tty.return_value = False
         self.assertEqual(adapter.apply(), 0)
-        self.assertEqual(self.commands, [[HELPER, "plan"], ["/usr/bin/sudo", "-n", "--", HELPER, "apply"], [HELPER, "plan"]])
+        self.assertEqual(self.commands, [[HELPER, "plan"], ["/usr/bin/sudo", "-n", "--", HELPER, "plan"],
+                                         ["/usr/bin/sudo", "-n", "--", HELPER, "apply"], [HELPER, "plan"],
+                                         ["/usr/bin/sudo", "-n", "--", HELPER, "plan"]])
 
     def test_noninteractive_denial_reports_how_to_authorize(self):
         self.pending = [report(loaded=None), None]

@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from nix.userland.bootstrap.nix_bootstrap import NIX
+from . import setup_artifacts
 
 
 ERRORS = (ImportError, OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError)
@@ -43,36 +44,35 @@ def timer_plan(platform, package=None):
             return "changes", "Enable the daily check-only firmware timer and graphical login notifications."
         return "no-change", "Firmware timer enrollment is available on confirmed NVIDIA Founders Edition systems."
 
+    policy = state["policy"]["mode"]
+    if policy not in ("auto", "check"):
+        raise ValueError("Unrecognized enrolled firmware policy.")
+    if not state["current"] and (policy == "auto" or platform != "founders-edition"):
+        raise ValueError("The enrolled firmware timer needs attention. Inspect sparkwerx firmware schedule status "
+                         "and review the existing maintenance policy.")
     if not NIX.is_file():
         raise ValueError("An enrolled firmware timer exists but its Nix runtime is unavailable. "
                          "Review sparkwerx firmware schedule status and the local Nix installation.")
     if package is None:
-        from .setup_artifacts import selected
         try:
-            package = selected("firmware")
-        except ValueError as error:
-            # On a rerun the enrolled closure can still be pinned after Nix
-            # collected inputs needed to evaluate the current checkout.
-            return "changes", f"{error} Setup must verify the existing timer against this release."
-    if package is None or str(package) != state["package"]:
+            package = setup_artifacts.selected("firmware")
+        except setup_artifacts.OfflineSelectionUnavailable:
+            package = None
+        if package is None:
+            return setup_artifacts.NEEDS_OUTPUT, "Realize the locked firmware package and verify the enrolled timer."
+    if str(package) != state["package"]:
         raise ValueError("The enrolled firmware timer uses a different release. Review its package and policy "
                          "with sparkwerx firmware schedule status before changing enrollment.")
-    policy = state["policy"]["mode"]
-    if policy not in ("auto", "check"):
-        raise ValueError("Unrecognized enrolled firmware policy.")
     if state["current"]:
         if policy == "auto":
             return "no-change", f"Existing automatic firmware window {state['policy']['window']} UTC is active."
         return "no-change", "The selected release's check-only firmware timer and notifications are active."
-    if policy == "auto" or platform != "founders-edition":
-        raise ValueError("The enrolled firmware timer needs attention. Inspect sparkwerx firmware schedule status "
-                         "and review the existing maintenance policy.")
     return "changes", "Restore the selected release's existing check-only firmware timer and notifications."
 
 
-def plan():
+def plan(package=None):
     try:
-        status, detail = timer_plan(factory_platform())
+        status, detail = timer_plan(factory_platform(), package)
         print(detail)
         return status
     except ERRORS as error:
@@ -89,8 +89,7 @@ def apply():
             return 0
         if not NIX.is_file():
             raise ValueError("Complete local Nix installation before enabling the firmware timer.")
-        from .setup_artifacts import realize
-        with realize("firmware") as package:
+        with setup_artifacts.realize("firmware") as package:
             # Keep the output rooted across the local sudo prompt. Recheck the
             # policy in case someone enrolled a different timer during the build.
             status, detail = timer_plan(platform, package)

@@ -5,10 +5,8 @@ import io
 import json
 from pathlib import Path
 import subprocess
-import sys
-import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from lib import setup_firmware as setup
 
@@ -31,10 +29,8 @@ class FirmwareSetup(unittest.TestCase):
         self.nix = stack.enter_context(patch.object(setup, "NIX"))
         self.nix.is_file.return_value = True
         self.status = stack.enter_context(patch.object(setup, "schedule_status", return_value={"enrolled": False}))
-        self.selected = Mock(return_value=PACKAGE)
-        self.realize = Mock(return_value=nullcontext(PACKAGE))
-        artifacts = types.SimpleNamespace(selected=self.selected, realize=self.realize)
-        stack.enter_context(patch.dict(sys.modules, {"lib.setup_artifacts": artifacts}))
+        self.selected = stack.enter_context(patch.object(setup.setup_artifacts, "selected", return_value=PACKAGE))
+        self.realize = stack.enter_context(patch.object(setup.setup_artifacts, "realize", return_value=nullcontext(PACKAGE)))
         self.run = stack.enter_context(patch.object(setup.subprocess, "run"))
 
     def test_clean_factory_before_nix_plans_without_realization_or_sudo(self):
@@ -80,9 +76,9 @@ class FirmwareSetup(unittest.TestCase):
         self.assertIn("02:00-03:00", self.out.getvalue())
 
     def test_missing_offline_inputs_can_be_realized_to_verify_existing_timer(self):
-        self.selected.side_effect = ValueError("Locked inputs unavailable offline.")
+        self.selected.side_effect = setup.setup_artifacts.OfflineSelectionUnavailable("Locked inputs unavailable offline.")
         self.status.return_value = enrolled("auto")
-        self.assertEqual(setup.plan(), "changes")
+        self.assertEqual(setup.plan(), setup.setup_artifacts.NEEDS_OUTPUT)
         self.realize.assert_not_called()
         self.assertEqual(setup.apply(), 0)
         self.realize.assert_called_once_with("firmware")

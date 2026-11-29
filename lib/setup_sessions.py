@@ -47,7 +47,7 @@ def greeter_bundle(export):
     return package
 
 
-def plan():
+def plan(export=None):
     """Return the configuration status without building or changing the host."""
     try:
         manager = registration()
@@ -55,16 +55,14 @@ def plan():
         route = observed["gdm"].get("sessionRoute", {})
         if route.get("action") not in (None, "verify-at-gdm"):
             print("Physical login route: " + route["action"] + ". " + ", ".join(route.get("reasons", [])))
-        try:
-            export = setup_artifacts.selected("local-sessions")
-        except ValueError as error:
-            if observed["status"] != "unregistered":
-                raise
-            print(error)
-            export = None
+        if export is None:
+            try:
+                export = setup_artifacts.selected("local-sessions")
+            except setup_artifacts.OfflineSelectionUnavailable:
+                export = None
         if export is None:
             print("Graphical sessions: realize the release's local-sessions package and review its GDM registration.")
-            return "changes"
+            return setup_artifacts.NEEDS_OUTPUT
         report = registration_plan(manager, export)
         action = report["action"]
         greeter_bundle(export)

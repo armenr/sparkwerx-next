@@ -10,6 +10,9 @@ from nix.userland import manage
 from nix.userland.bootstrap.nix_bootstrap import NIX
 
 
+NEEDS_OUTPUT = "needs-realization"
+NEEDS_ADMIN = "needs-privileged-read"
+
 STORE = Path("/nix/store")
 OUTPUT = re.compile(r"[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+")
 

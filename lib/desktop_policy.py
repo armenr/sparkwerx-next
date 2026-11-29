@@ -54,24 +54,38 @@ def observe(output, action="plan", *, sudo=False):
         return "no-change"
     if status != ("changes" if changes else "no-change"):
         raise ValueError("The desktop policy plan disagrees with its profile observations.")
-    if changes:
-        return "changes"
-    return "unverified" if unknown else "no-change"
+    if unknown:
+        return "unverified"
+    return "changes" if changes else "no-change"
 
 
-def plan():
+def check(output, *, verify):
+    state = observe(output)
+    if state == "unverified" and verify:
+        print("Check the loaded desktop profiles with local administrator access.", flush=True)
+        state = observe(output, sudo=os.geteuid() != 0)
+        if state == "unverified":
+            raise ValueError("The kernel policy inventory is unavailable even with administrator access.")
+    return state
+
+
+def plan(output=None, *, verify=False):
     try:
-        output = setup_artifacts.selected(OUTPUT)
+        if output is None:
+            try:
+                output = setup_artifacts.selected(OUTPUT)
+            except setup_artifacts.OfflineSelectionUnavailable:
+                output = None
         if output is None:
             print("Desktop policy plan requires the pinned Nix helper. Setup will realize it on apply.")
-            return "changes"
-        state = observe(output)
+            return setup_artifacts.NEEDS_OUTPUT
+        state = check(output, verify=verify)
         if state == "unrestricted":
             print("The kernel permits unprivileged user namespaces. Desktop policies need no changes.")
             return "no-change"
         if state == "unverified":
-            print("Both desktop policies are installed. Kernel load state requires a local administrator check on apply.")
-            return "insufficient"
+            print("Kernel load state requires a local administrator read before applying the full baseline.")
+            return setup_artifacts.NEEDS_ADMIN
         print("Desktop AppArmor plan  " + state)
         return state
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -82,25 +96,16 @@ def plan():
 def apply():
     try:
         with setup_artifacts.realize(OUTPUT) as output:
-            state = observe(output)
+            state = check(output, verify=True)
             if state in ("no-change", "unrestricted"):
                 print("Desktop policies need no changes.")
                 return 0
             sudo = os.geteuid() != 0
-            if state == "unverified":
-                print("Check the loaded desktop profiles with local administrator access.", flush=True)
-                state = observe(output, sudo=sudo)
-                if state in ("no-change", "unrestricted"):
-                    print("Local administrator verification found no desktop policy changes.")
-                    return 0
-                if state == "unverified":
-                    raise ValueError("The kernel policy inventory is unavailable even with administrator access.")
             print("Apply the selected ChatGPT and Claude sandbox attachments with local administrator access.", flush=True)
-            verified = observe(output, "apply", sudo=sudo)
+            observe(output, "apply", sudo=sudo)
             # apply re-reads disk and kernel state for each profile. A separate
             # ordinary-user plan also detects persistent drift or a new conflict.
-            after = observe(output)
-            if after == "changes" or (after == "unverified" and verified == "unrestricted"):
+            if check(output, verify=True) not in ("no-change", "unrestricted"):
                 raise ValueError("Desktop policy state changed after activation. Run setup again.")
             print("Desktop policy activation verified.")
             return 0

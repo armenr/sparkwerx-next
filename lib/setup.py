@@ -5,7 +5,7 @@ from functools import cache, partial
 from pathlib import Path
 import uuid
 
-from . import commission, setup_state
+from . import commission, setup_artifacts, setup_state
 from .transport import LOCAL
 
 
@@ -337,12 +337,12 @@ def run_local(args, program, runtime):
         from .firmware_topology import ensure_role_transition
         ensure_role_transition()
     stage = setup_providers.plan(role, cluster_only=cluster_only)
-    if stage not in ("no-change", "changes", "insufficient"):
+    if stage not in ("no-change", "changes", "insufficient", setup_artifacts.NEEDS_ADMIN):
         raise ValueError("The local baseline provider returned an unknown plan")
     commission.handle_standalone(node, "plan", runtime.for_peer(LOCAL, apply=False))
     scope_ready = local_ready(node, saved) and (cluster_only or saved["ready_scope"] == "full")
     states = [stage, node["environment_status"], "no-change" if saved == proposed and scope_ready else "changes"]
-    overall = "insufficient" if "insufficient" in states else "changes" if "changes" in states else "no-change"
+    overall = setup_providers.summary(states)
     print("Local setup plan:", overall)
     if args.action == "plan":
         if role == "join":
@@ -354,21 +354,31 @@ def run_local(args, program, runtime):
                 print("Repeat setup with --apply to verify the first member and show its cluster handoff.")
         return int(overall == "insufficient")
     if args.action is None:
+        if overall == "insufficient":
+            print("Resolve the reported refusal and repeat setup to review a new plan.")
+            return 1
         if role == "join":
             join_pair(contact, LOCAL, "plan", program, proposed=proposed, runtime=runtime)
         if input("Apply the local setup plan? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Setup stopped after preview.")
             return 0
+    if overall == "insufficient":
+        # A refused preview cannot authorize a different configuration. Refresh
+        # the existing role's cluster evidence without enrolling a proposed role.
+        if saved and saved["ready"]:
+            with setup_state.local_apply_lock():
+                current = setup_state.read()
+                if current and current["ready"]:
+                    begin = begin_local_check(node, current)
+                    setup_providers.observe_management(begin)
+        print("Resolve the reported refusal and repeat setup to review a new plan.")
+        return 1
     with setup_state.local_apply_lock():
         return apply_local(node, fields, proposed, contact, program, runtime, cluster_only=cluster_only)
 
 
-def apply_local(node, fields, proposed, contact, program, runtime, *, cluster_only=False):
-    from . import setup_providers
-    role = proposed["role"]
-    fields["cluster"] = proposed["cluster"]
-    previous = setup_state.save_intent(node["gpu_digest"], **fields)
-    begin = partial(setup_state.begin_apply, node["gpu_digest"], proposed["cluster"])
+def begin_local_check(node, previous):
+    begin = partial(setup_state.begin_apply, node["gpu_digest"], previous["cluster"])
     installed_environment = None
     if previous["ready"] and previous.get("boot") == node["boot_digest"]:
         # The requested full bundle can differ from the already-qualified venv.
@@ -377,6 +387,15 @@ def apply_local(node, fields, proposed, contact, program, runtime, *, cluster_on
         if commission.inspect_environments([node], ADOPT_VERIFIED):
             installed_environment = node["release_fingerprint"]
     begin(verified_boot=node["boot_digest"], verified_environment=installed_environment)
+    return begin
+
+
+def apply_local(node, fields, proposed, contact, program, runtime, *, cluster_only=False):
+    from . import setup_providers
+    role = proposed["role"]
+    fields["cluster"] = proposed["cluster"]
+    previous = setup_state.save_intent(node["gpu_digest"], **fields)
+    begin = begin_local_check(node, previous)
     if setup_providers.apply(role, cluster_only=cluster_only, invalidate_readiness=begin):
         print("Local setup incomplete. Rerun setup after completing the reported provider step.")
         return 1

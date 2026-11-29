@@ -10,7 +10,7 @@ class SetupBaselineTests(unittest.TestCase):
         calls = []
 
         def record(name, result):
-            def run():
+            def run(*args):
                 calls.append(name)
                 return result
             return run
@@ -18,7 +18,8 @@ class SetupBaselineTests(unittest.TestCase):
         ready = {"status": "no-change", "ownership": "existing", "message": "verified"}
         with ExitStack() as stack:
             for name, result in (
-                ("userland.plan", "changes"), ("management_local.inspect", ready),
+                ("setup_firmware.plan", "changes"), ("desktop_policy.plan", "no-change"),
+                ("setup_sessions.plan", "changes"), ("userland.plan", "changes"), ("management_local.inspect", ready),
                 ("userland.ensure_nix", 0), ("management_local.apply", ready), ("setup_firmware.apply", 0),
                 ("userland.apply", 0), ("desktop_policy.apply", 1), ("setup_sessions.apply", 0),
             ):
@@ -26,9 +27,11 @@ class SetupBaselineTests(unittest.TestCase):
                 prefix = "lib." if module.startswith("setup_") else "lib.setup_providers."
                 stack.enter_context(patch(prefix + name, side_effect=record(function + "/" + module, result)))
             self.assertEqual(providers.apply("join"), 1)
-        self.assertEqual(calls, ["inspect/management_local", "plan/userland", "ensure_nix/userland",
-                                 "inspect/management_local", "apply/setup_firmware", "apply/userland",
-                                 "apply/desktop_policy"])
+        checked = ["inspect/management_local", "plan/setup_firmware", "plan/userland",
+                   "plan/desktop_policy", "plan/setup_sessions"]
+        self.assertEqual(calls, checked + ["ensure_nix/userland"] + checked + [
+            "apply/setup_firmware", "apply/userland", "apply/desktop_policy"])
+
 
     def test_incomplete_management_never_activates_the_account(self):
         with (patch.object(providers.userland, "plan", return_value="changes"),

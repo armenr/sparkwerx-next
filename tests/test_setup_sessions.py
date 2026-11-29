@@ -71,10 +71,12 @@ class SetupSessionTests(unittest.TestCase):
 
     def test_fresh_plan_can_defer_build_until_nix_is_ready(self):
         self.select.return_value = None
-        self.assertEqual(setup.plan(), "changes")
-        self.select.side_effect = ValueError("The locked inputs are unavailable offline.")
-        self.assertEqual(setup.plan(), "changes")
+        self.assertEqual(setup.plan(), setup.setup_artifacts.NEEDS_OUTPUT)
+        self.select.side_effect = setup.setup_artifacts.OfflineSelectionUnavailable("Locked inputs unavailable offline.")
+        self.assertEqual(setup.plan(), setup.setup_artifacts.NEEDS_OUTPUT)
         self.manager.public_status.return_value["status"] = "registered"
+        self.assertEqual(setup.plan(), setup.setup_artifacts.NEEDS_OUTPUT)
+        self.select.side_effect = ValueError("invalid immutable release")
         self.assertEqual(setup.plan(), "insufficient")
         self.manager.public_plan.assert_not_called()
         self.build.assert_not_called()
