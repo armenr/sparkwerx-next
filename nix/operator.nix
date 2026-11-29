@@ -7,10 +7,10 @@ stdenvNoCC.mkDerivation {
     fileset = lib.fileset.unions [
       ../sparkwerx
       ../bootstrap/management.py
-      ./tailscale-release.json
+      ../flake.lock
       (lib.fileset.fileFilter (file: file.hasExt "py") ../lib)
-      ./release.json
-      (lib.fileset.fileFilter (file: file.hasExt "py" || file.hasExt "json") ./userland)
+      (lib.fileset.fileFilter (file: file.hasExt "json") ../nix)
+      (lib.fileset.fileFilter (file: file.hasExt "py") ./userland)
     ];
   };
   nativeBuildInputs = [ python3 ];
@@ -19,7 +19,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p "$out/bin" "$out/share/sparkwerx"
-    cp -R sparkwerx bootstrap lib nix "$out/share/sparkwerx/"
+    cp -R sparkwerx flake.lock bootstrap lib nix "$out/share/sparkwerx/"
     ln -s ${releaseSource} "$out/share/sparkwerx/release-source"
     patchShebangs "$out/share/sparkwerx/sparkwerx"
     ln -s "$out/share/sparkwerx/sparkwerx" "$out/bin/sparkwerx"
