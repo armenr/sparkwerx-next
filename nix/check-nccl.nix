@@ -9,12 +9,10 @@ runCommand "sparkwerx-nccl-${version}-gb10-check" {
 } ''
   readelf -h '${library}' | grep -E 'Machine:.*AArch64'
   readelf -d '${library}' | grep -F 'Library soname: [libnccl.so.2]'
+  # NCCL also embeds auxiliary kernels for the SM100 family. The main build
+  # must contain native GB10 device code even when those images are present.
   cuobjdump --list-elf '${library}' > images
   grep -E '\.${cudaArch}\.cubin' images > /dev/null
-  if grep -E 'ELF file.*\.sm_[[:alnum:]]+\.cubin' images | grep -vF '.${cudaArch}.cubin'; then
-    echo 'Unexpected architecture in the GB10 binary' >&2
-    exit 1
-  fi
   python3 - '${library}' '${version}' <<'PY'
   import ctypes
   import sys
