@@ -1,0 +1,10 @@
+{
+  "devbox": {
+    "version": "0.23.0",
+    "release": "https://github.com/jetify-com/devbox/releases/tag/0.23.0",
+    "revision": "a6a1e6457e85ee827bc423dbaff50991572085e7",
+    "url": "https://codeload.github.com/jetify-com/devbox/tar.gz/a6a1e6457e85ee827bc423dbaff50991572085e7",
+    "hash": "sha256-6yr+1HvZC9x+ycmeVIx54BcwU8PJ5kSOdjhTOvJU+J8=",
+    "vendorHash": "sha256-wZ39pbNsdfWhM/5Pw1Tctuj+W/RVQDKiAXg1qg8LFEs="
+  }
+}

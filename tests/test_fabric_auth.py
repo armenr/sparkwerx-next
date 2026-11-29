@@ -37,7 +37,7 @@ os.execv(sys.executable, [sys.executable, *sys.argv[sys.argv.index("--")+2:]])
                     self.assertEqual(p.stdout.strip(), "" if code else "receipt")
 
     def test_credentials_never_appear_in_ssh_command_or_environment(self):
-        with patch("subprocess.run") as run:
+        with patch("subprocess.run") as run, patch("lib.fabric_auth.require_tailscale", return_value="tailscale"):
             run_root("account@fixture", b"print('receipt')", "private-fixture")
             args, kwargs = run.call_args
         self.assertNotIn("private-fixture", str(args))

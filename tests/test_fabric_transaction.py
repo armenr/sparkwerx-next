@@ -358,7 +358,7 @@ printf 'network:\n  version: 2\n  renderer: networkd\n  ethernets:\n    mgmt0:\n
 
             def onboard(action, reverse=False, interrupt=False):
                 process = subprocess.run(
-                    [sys.executable, str(ROOT / "sparkwerx"), "onboard", "--managed-ipv4", "--" + action,
+                    [sys.executable, str(ROOT / "tests/fleet_cli_fixture.py"), "onboard", "--managed-ipv4", "--" + action,
                      *(PEERS[::-1] if reverse else PEERS)], timeout=240, text=True, capture_output=True,
                     env=dict(env, SW_TEST_INTERRUPT="1" if interrupt else "0"))
                 self.assertEqual(process.returncode, int(interrupt), process.stdout + process.stderr)

@@ -14,7 +14,7 @@ Start with a read-only plan. Check the reported login, OS hostname, DGX OS, runn
 ./sparkwerx onboard --plan "$SPARK_A"
 ```
 
-A successful node inspection prints `Standalone: inspected`. The subsequent `Configuration plan` reports whether the pinned user environment needs work. Installing this release requires the factory ARM64 Python 3.12 or newer, `make`, `g++`, an `nvcc` with `sm_121` support, and access from the Spark to the pinned NVIDIA source archive.
+A successful node inspection prints `Standalone: inspected`. The subsequent `Configuration plan` reports whether the pinned user environment needs work. Both installation paths use the factory ARM64 Python 3.12 or newer. For a new source build, the Spark also needs `make`, `g++`, an `nvcc` with `sm_121` support, and access to the pinned NVIDIA source archive. To install a prebuilt library, follow [Select a portable NCCL runtime](#select-a-portable-nccl-runtime).
 
 ```sh
 ./sparkwerx onboard --apply "$SPARK_A"
@@ -22,7 +22,40 @@ A successful node inspection prints `Standalone: inspected`. The subsequent `Con
 ./sparkwerx onboard --plan "$SPARK_A"
 ```
 
-Apply verifies the source archive, builds NCCL 2.32.7 against factory CUDA and activates a dedicated venv under `~/.local/share/sparkwerx/current`. The build log is `~/.local/share/sparkwerx/build.log` on that Spark. Qualify uses factory cuBLAS to scale a vector on the local GPU and checks all 1,048,576 returned values. Look for `Qualification: standalone cuBLAS vector scaling verified` and `Configuration plan: no-change`. The local run works with the cluster cable unplugged. [Pinned build recipe](../lib/standalone_node.py)
+When a source build is needed, apply verifies the archive, builds NCCL 2.32.7 against factory CUDA and activates a dedicated venv under `~/.local/share/sparkwerx/current`. The build log is `~/.local/share/sparkwerx/build.log` on that Spark. Qualify uses factory cuBLAS to scale a vector on the local GPU and checks all 1,048,576 returned values. Look for `Qualification: standalone cuBLAS vector scaling verified` and `Configuration plan: no-change`. The local run works with the cluster cable unplugged. [Pinned build recipe](../lib/standalone_node.py)
+
+Before first workstation access, run `./sparkwerx management handoff` on the Spark as the intended Unix user. Enter its private login and stable device ID at the workstation's `./sparkwerx management verify` prompts. The local hardware probe alone cannot verify a workstation SSH login. [First-contact procedure](management-bootstrap.md#verify-first-contact-from-a-workstation)
+
+## Select a portable NCCL runtime
+
+Use `--runtime-bundle DIR` to deploy the same NCCL library across Sparks. From the pinned checkout, build the portable output with an ARM64 Linux Nix builder.
+
+```sh
+nix build .#packages.aarch64-linux.nccl-portable --out-link result-nccl-portable
+```
+
+If you build on a separate machine, copy the contents of `result-nccl-portable/` into a directory on the management workstation. Keep the relative paths `runtime.json`, `lib/libnccl.so.2` and `share/licenses/nccl/LICENSE.txt` together. Set `NCCL_BUNDLE` to that directory. For a build with the output link on the workstation, use `NCCL_BUNDLE="$PWD/result-nccl-portable"`. [Portable build recipe](../nix/nccl-portable.nix)
+
+For one Spark, select the bundle on each plan and apply. The standalone GPU check uses factory cuBLAS.
+
+```sh
+./sparkwerx onboard --plan --runtime-bundle "$NCCL_BUNDLE" "$SPARK_A"
+./sparkwerx onboard --apply --runtime-bundle "$NCCL_BUNDLE" "$SPARK_A"
+./sparkwerx qualify "$SPARK_A"
+./sparkwerx onboard --plan --runtime-bundle "$NCCL_BUNDLE" "$SPARK_A"
+```
+
+For a cabled pair, pass both destinations. Pair apply installs the selected runtime where needed and runs a two-rank NCCL all-reduce. The last command checks both environments and the qualification receipt with the destinations reversed.
+
+```sh
+./sparkwerx onboard --plan --runtime-bundle "$NCCL_BUNDLE" "$SPARK_A" "$SPARK_B"
+./sparkwerx onboard --apply --runtime-bundle "$NCCL_BUNDLE" "$SPARK_A" "$SPARK_B"
+./sparkwerx onboard --plan --runtime-bundle "$NCCL_BUNDLE" "$SPARK_B" "$SPARK_A"
+```
+
+The workstation checks the release manifest, ARM64 library and SHA-256. Plan compares the selected bundle with each installed runtime. On apply, each Spark that needs the bundle receives the library and license over its existing SSH connection. It verifies the transferred files, loads the library and checks its NCCL version before switching the active venv. The target uses its factory CUDA installation and can install the bundle without a compiler. [Existing-pair hardware result](qualification.md#one-portable-nccl-build-on-both-sparks)
+
+On the Spark, `./sparkwerx setup --plan --role standalone` selects this checkout’s `#nccl-portable` automatically. Repeat with `--apply` to realize and verify it. To supply a bundle from another trusted builder, pass `--runtime-bundle "$NCCL_BUNDLE"` on plan and apply. The lower-level workstation `onboard` command accepts a verified current venv and uses the pinned factory compiler recipe when a runtime is missing and no bundle was supplied.
 
 ## Inspect a pair
 

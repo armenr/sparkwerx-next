@@ -1,6 +1,15 @@
 # SparkWerx
 
-SparkWerx sets up NVIDIA DGX Sparks and administers them as a fleet. Its intended first-run experience starts with a clone **on the Spark**. The owner chooses a standalone installation, the first member of a new cluster, or an additional member of an existing cluster. The wizard should install or adopt the managed baseline, guide Tailscale enrollment, and verify the chosen role. This local wizard is in design. [Operator journeys](docs/operator-journeys.md) · [Managed software inventory](docs/software-inventory.md)
+SparkWerx sets up a standalone NVIDIA DGX Spark or a directly connected pair. At NVIDIA first boot, create the local administrator account `sparkle` and give each Spark a distinct hostname. Sign in as that user, clone this repository **on the Spark**, and run the wizard. Existing installations can use their current operator account.
+
+```sh
+git clone https://github.com/armenr/sparkwerx-next.git
+cd sparkwerx-next
+git checkout --detach 20946b95da069f3bf92dc410273d61fb048c17c0
+./sparkwerx
+```
+
+The checkout above selects the integrated commissioning revision tested on the recovered pair. Choose **standalone**, **first cluster member**, or **join an existing cluster**. You can preview a role without applying changes, for example with `./sparkwerx setup --plan --role standalone`. Use `--cluster-only` to reproduce the qualified cluster scope. The first member gives you the cluster handoff. Run `./sparkwerx management handoff` at its console to obtain its private login. On an authorized workstation, `./sparkwerx management verify` checks the actual remote account and device against the console values. A joint GPU test verifies the cable before SparkWerx records the pair. [Operator journeys](docs/operator-journeys.md) · [Managed software inventory](docs/software-inventory.md)
 
 **Remote fleet administration is also supported.** From a checkout on your Mac or Linux workstation, use Nix and your existing Tailscale login. The following workflow is implemented and hardware-tested. Supply one destination for a standalone Spark or both destinations for a pair. [Onboarding guide](docs/cluster-onboarding.md)
 
@@ -14,19 +23,21 @@ A standalone Spark uses its factory CUDA and cuBLAS installation for the local G
 
 ## Current work
 
+The recovered pilot passed the enrolled console handoff and full graphical setup preview. The wizard verified its existing management service over SSH and proposed the account, firmware timer and graphical changes. Next, install the reviewed baseline on the pilot, exercise its physical logins and verify the pair again. [Pilot preview and repeat](docs/qualification.md#recovered-pilot-graphical-preview) · [Goals and acceptance](docs/delivery-proposal.md#graphical-pilot-acceptance) · [Graphical baseline](https://github.com/armenr/sparkwerx-next/issues/3)
+
 The v1 baseline starts on a factory-fresh Spark after NVIDIA first boot. Preserve factory GNOME and its settings, add Hyprland and Noctalia login choices, and manage the selected CLI and desktop applications through Nix. First-run setup and periodic maintenance check vendor firmware. [Graphical v1 acceptance](https://github.com/armenr/sparkwerx-next/issues/3) · [Effective inventory](docs/software-inventory.md#selected-for-v1) · [Post-v1 headless and accelerated remote desktop](https://github.com/armenr/sparkwerx-next/issues/7)
 
 Both GB10s passed the standalone check and an eight-iteration NCCL 2.32.7 all-reduce over one cable. Both ranks verified 1,048,576 values, and both ConnectX-7 paths carried traffic. The onboarding plan found zero changes when rerun in reverse node order. [Physical commissioning evidence](docs/qualification.md)
 
-The pilot passed an ordinary reboot, a fresh standalone GPU test and a second distributed run driven by the locked flake. The local first-run wizard, graphical sessions and firmware maintenance need separate acceptance. Qualify the pair on the release before requesting explicit approval for the pilot wipe and cold rejoin. [Commissioning](https://github.com/armenr/sparkwerx-next/issues/1) · [Firmware](https://github.com/armenr/sparkwerx-next/issues/8) · [Recovery](docs/factory-recovery.md)
+The physical cluster-only rehearsal passed. The on-box wizard commissioned a standalone pilot, promoted it to first member and joined the sibling. After USB factory recovery, the pilot rejoined the original cluster under its new account. It rebooted again, reconnected over Tailscale and passed a fresh two-GPU test while the sibling stayed up. Both nodes recorded matching proof and the repeat join plan reported no changes. The integrated delivery at `eb83947` repeated the collective and verified the same outcome. [Physical measurements](docs/qualification.md#physical-cold-rejoin-and-pilot-reboot)
 
 The [consolidation record](docs/consolidation.md) covers the useful baseline and graphics work from the earlier implementation. New ports, operator instructions, and acceptance evidence are maintained here. The separate workstation branch remains parked. [Consolidation issue](https://github.com/armenr/sparkwerx-next/issues/3)
 
 After cluster commissioning and the pilot recovery rehearsal, a repeatable stock workload can support comparisons with a CachyOS-style scheduler or a custom GB10 kernel. See the [kernel experiment and hardware evidence](docs/kernel-experiments.md).
 
-## Proposed ownership
+## What SparkWerx manages
 
-| Layer | Proposed owner and boundary |
+| Layer | Owner and boundary |
 | --- | --- |
 | Factory substrate | NVIDIA recovery image and supported OTA path own DGX OS, firmware, drivers, CUDA, Docker, Container Toolkit, and ConnectX support. Evaluate NVIDIA's first-boot cloud-init for the minimum needed to regain management after a wipe. |
 | Management access | Tailscale SSH over the ordinary management network. Inventory the actual local account and access policy per node. Preserve a console and recovery route while qualifying changes. |
@@ -36,14 +47,14 @@ After cluster commissioning and the pilot recovery rehearsal, a repeatable stock
 | Cluster networking | Use NVIDIA's two-Spark, single-cable ConnectX-7 Ethernet layout. Discover NICs and ports, preview the configuration, and use one owner per network setting. Keep management reachable during changes. |
 | Workloads | Qualify the cluster with a small distributed test before introducing a serving platform. Record exact ARM64 image digests, model revisions, launch settings, and storage when a workload is selected. |
 
-## Proposed delivery sequence
+## Release acceptance
 
 1. Exercise clone-on-DGX setup with factory Python and an ordinary account. Check firmware, provision Nix and the user environment, guide Tailscale enrollment, verify the GPU, and repeat for an empty plan.
 2. Start a first member without a sibling. From an additional member, identify the cluster, verify the direct cable and prove a two-rank NCCL all-reduce using numerical results, transport diagnostics and interface counters. Recheck remote fleet administration on the same release.
 3. Present the existing pair’s acceptance evidence. With explicit owner approval, factory-recover only the pilot, rejoin it to the surviving sibling and repeat the checks using the same release. [Factory recovery](docs/factory-recovery.md)
 4. Qualify the graphical sessions, applications, greeter recovery and firmware maintenance for v1. Headless streaming follows v1. Kernel and scheduler experiments follow repeatable stock workload measurements.
 
-## Onboarding for one or two nodes
+## Administering one or two nodes remotely
 
 Use one or two `USER@PEER` destinations with each command. The plan checks the requested Unix logins, hardware and pinned user environments. With two destinations it also identifies the two PCI paths behind the selected QSFP socket. Port 0, nearest the ordinary Ethernet jack, is the default at both ends.
 
@@ -58,17 +69,17 @@ The [operator guide](docs/cluster-onboarding.md) gives the commands, cable check
 
 Use NVIDIA's [Spark cabling guide](https://build.nvidia.com/spark/connect-multiple-sparks/cable-devices), [manual network setup](https://build.nvidia.com/spark/connect-multiple-sparks/advance), [NCCL playbook](https://build.nvidia.com/spark/nccl), [release notes](https://docs.nvidia.com/dgx/dgx-spark/release-notes.html) and [system recovery guide](https://docs.nvidia.com/dgx/dgx-spark/system-recovery.html).
 
-## Toolchain candidates
+## Dependency selection
 
 Apply the [upstream freshness and patch policy](docs/dependencies.md) at each selection, update review and release qualification. A deployment uses the accepted immutable pins.
 
 Use `nix run . -- audit` to compare release selections and tracked flake refs with their upstream publishers. Use `--offline` to inspect the checked-out pins or `--json` for automation. [Dependency policy](docs/dependencies.md)
 
-On November 29 the official [Nix download](https://nixos.org/download/) listed 2.36.0, the [NixOS installer](https://github.com/NixOS/nix-installer/releases/tag/2.35.4) listed 2.35.4, and [Tailscale](https://github.com/tailscale/tailscale/releases/tag/v1.104.7) listed 1.104.7. Nixpkgs has a [26.11 branch](https://github.com/NixOS/nixpkgs/tree/nixos-26.11). The newest matching published release branches I found across Nixpkgs, [Home Manager](https://github.com/nix-community/home-manager/tree/release-26.05) and [System Manager](https://github.com/numtide/system-manager/tree/release-26.05) were 26.05. These are candidates to qualify. Resolve the newest compatible set again when writing the lockfile. Check the vendor recovery image and OTA for the actual hardware at qualification time. Record the installed version and the recovery image version separately.
+The flake locks the Nixpkgs package set and the Home Manager revision for user environments. The optional System Manager profile has its own compatible input. The installer, assistant applications and desktop sessions carry separate upstream release selections. The audit reports changes to signed ARM64 artifacts, newer releases and movements of intentionally pinned development branches. [Dependency selection and exceptions](docs/dependencies.md) · [Optional system generations](docs/system-generations.md)
 
 ## Collaboration
 
-The [team and delivery plan](docs/delivery-proposal.md) maps milestones, peer responsibilities and documentation handoffs.
+The team and delivery plan maps milestones, peer responsibilities and documentation handoffs. The development guide covers the locked toolchain, checks and release process. [Delivery plan](docs/delivery-proposal.md) · [Development guide](docs/development.md)
 
 Both agent discovery paths point to one Git submodule pinned to a reviewed private Elev8 SKILLS revision. A contributor with repository access can initialize it from a fresh clone:
 

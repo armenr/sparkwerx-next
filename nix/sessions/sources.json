@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "observed": "2026-11-29",
+  "nixpkgsRevision": "113c61690ba6e41a3ad5d24e97c0e34f87667543",
+  "shell": {
+    "repository": "noctalia-dev/noctalia",
+    "channel": "stable-release",
+    "upstream": "https://github.com/noctalia-dev/noctalia/releases/tag/v5.6.0",
+    "version": "5.6.0",
+    "revision": "a5444b9a2c2bc7c1aed5c59298a268e45de14055",
+    "narHash": "sha256-3Bt4df3TM7shQGxQbSDBjYk74oemNvRl4KT3DmLZGF4=",
+    "lockedRecipe": "pkgs/by-name/no/noctalia/package.nix",
+    "selection": "The locked package is the C++ Wayland shell at the latest stable release."
+  },
+  "greeter": {
+    "repository": "noctalia-dev/noctalia-greeter",
+    "channel": "stable-tag",
+    "upstream": "https://github.com/noctalia-dev/noctalia-greeter/tags",
+    "version": "1.7.1",
+    "revision": "2726e75375d95d5458d021f76c330ab14f6a5d03",
+    "narHash": "sha256-6ojA9tFyaZO+jczG0KCP42xvCMbKVd5WLaAWvc5QGjA=",
+    "lockedRecipe": "pkgs/by-name/no/noctalia-greeter/package.nix",
+    "selection": "The newest upstream tag matches the locked package."
+  },
+  "files": {
+    "repository": "noctalia-dev/luciole",
+    "channel": "untagged-development",
+    "upstream": "https://github.com/noctalia-dev/luciole/tags",
+    "version": "0.1.0",
+    "revision": "4a148596c035fac559b1e0e46ca52ed1a1e98dae",
+    "narHash": "sha256-G4dF/ndwsFt8TBpac3dhiLXmvchSLPc/2wUVuexZqmo=",
+    "lockedRecipe": null,
+    "selection": "Upstream has no tags or releases. Use its pinned Nix recipe for the file manager and FileChooser portal."
+  },
+  "compositor": {
+    "repository": "noctalia-dev/umbriel",
+    "channel": "untagged-development",
+    "upstream": "https://github.com/noctalia-dev/umbriel/tags",
+    "version": "0.1.0",
+    "revision": "5cfc484df9e74a0b5f495749beb06e3ae7896fd2",
+    "narHash": "sha256-NJWMK1jHxbzcpdLsgbLrNf58DtizgKBMpYzlxDCyyoI=",
+    "lockedRecipe": "pkgs/by-name/um/umbriel/package.nix",
+    "lockedSource": "c89f67718ad03a3eff0f01d4830472a2c9bc4a98",
+    "selection": "Upstream has no tags or releases. Pin its current compositor alongside the portal and preserve the revision in the binary."
+  },
+  "portal": {
+    "repository": "noctalia-dev/xdg-desktop-portal-umbriel",
+    "channel": "untagged-development",
+    "upstream": "https://github.com/noctalia-dev/xdg-desktop-portal-umbriel/tags",
+    "version": "0.1.0",
+    "revision": "12a0bdca2d3bfdd0ba837d6e4aaed8d9840ec93a",
+    "narHash": "sha256-+cXBxE2PVXfpvwgTzD3j31jnoS7xneIcewqOUX6nLaY=",
+    "lockedRecipe": "pkgs/by-name/xd/xdg-desktop-portal-umbriel/package.nix",
+    "lockedSource": "32b8ee4ff0675c3f819c13b3f4b8651c1b887a43",
+    "selection": "Upstream has no tags or releases. Its newer portal preference selects Luciole for FileChooser with GTK as fallback."
+  }
+}

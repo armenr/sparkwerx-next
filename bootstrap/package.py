@@ -25,8 +25,12 @@ def package(pin_file, archive, output):
             if not member.isfile():
                 raise ValueError("Expected regular files for the upstream ARM64 binaries")
             files[binary] = vendor.extractfile(member).read()
-        pin["files"] = {key: hashlib.sha256(value).hexdigest() for key, value in files.items()
-                        if key != "__main__.py"}
+        digests = {key: hashlib.sha256(value).hexdigest() for key, value in files.items() if key != "__main__.py"}
+        if digests != pin["files"]:
+            raise ValueError("The management files differ from the pinned release manifest")
+        files["lib/__init__.py"] = b""
+        for module in ("management_identity.py", "tailscale_cli.py"):
+            files["lib/" + module] = (source.parent / "lib" / module).read_bytes()
         files["release.json"] = json.dumps(pin, sort_keys=True).encode("ascii")
         for key, value in files.items():
             # Fixed ZIP timestamps make the digest independent of the build time.
@@ -42,6 +46,7 @@ def package(pin_file, archive, output):
             f"{prefix}/bin/sh -c 'set -eu; umask 077; cd /; "
             f'd=$(/usr/bin/mktemp -d {temporary}/sparkwerx-bootstrap.XXXXXXXX); '
             'trap "/usr/bin/unlink \\"$d/p.pyz\\"; /usr/bin/rmdir \\"$d\\"" EXIT; '
+            'trap "exit 129" HUP; trap "exit 130" INT; trap "exit 143" TERM; '
             '/usr/bin/cat > "$d/p.pyz"; '
             'printf "%s  %s\\n" "$1" "$d/p.pyz" | /usr/bin/sha256sum -c --status; '
             f'/usr/bin/python3 -I "$d/p.pyz" --{action}\' sparkwerx {digest} < ./{name}\n'

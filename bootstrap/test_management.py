@@ -4,6 +4,10 @@ import hashlib
 import io
 import json
 import os
+import select
+import signal
+import tarfile
+from contextlib import redirect_stdout
 from pathlib import Path
 import subprocess
 import tempfile
@@ -12,6 +16,7 @@ from unittest.mock import patch
 import zipfile
 
 import management as m
+import package as builder
 
 
 class BootstrapTests(unittest.TestCase):
@@ -50,12 +55,17 @@ class BootstrapTests(unittest.TestCase):
     def systemctl(self, args, **_kwargs):
         state = self.service.return_value
         if "daemon-reload" in args:
+            state["NeedDaemonReload"] = "no"
             if (self.units / m.UNIT).exists():
                 state.update(LoadState="loaded", FragmentPath=str(self.base / m.UNIT))
             else:
-                state.update(LoadState="not-found", FragmentPath="")
+                state.update(LoadState="not-found", FragmentPath="", UnitFileState="")
         elif "enable" in args:
-            state.update(UnitFileState="enabled")
+            link = self.units / "multi-user.target.wants" / m.UNIT
+            link.symlink_to(self.base / m.UNIT)
+            # Noble systemd 255 marks the unit stale when the wants link is
+            # created without reloading. Starting the unit does not clear it.
+            state.update(UnitFileState="enabled", NeedDaemonReload="yes" if "--no-reload" in args else "no")
         elif "start" in args:
             state.update(ActiveState="active", MainPID="100")
         elif "stop" in args:
@@ -135,11 +145,16 @@ class BootstrapTests(unittest.TestCase):
         self.commands.assert_not_called()
 
     def test_private_handoff_checks_account_dns_and_stable_id(self):
-        def result(account="ada", dns="spark.example.test.", stable="fixture-id"):
-            return subprocess.CompletedProcess([], 0, json.dumps([account, dns, stable]))
+        def result(account="ada", dns="spark.example.test", stable="fixture-id"):
+            return subprocess.CompletedProcess([], 0, json.dumps({"identity": [account, dns, stable]}))
         self.commands.side_effect = None
         self.commands.return_value = result()
+        managed = self.base / "tailscale"
+        managed.parent.mkdir(parents=True, exist_ok=True)
+        managed.write_bytes(b"fixture")
+        managed.chmod(0o755)
         m.verify_handoff("ada@spark.example.test", "fixture-id")
+        self.assertEqual(self.commands.call_args.args[0][0], str(managed))
         for reported in (result(account="root"), result(stable="prior-id"), result(dns="spark-1.example.test.")):
             self.commands.return_value = reported
             with self.assertRaisesRegex(ValueError, "differs"):
@@ -156,6 +171,55 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(self.commands.call_count, 1)
         self.enroll.assert_not_called()
 
+    def test_enable_reloads_and_rechecks_effective_unit_before_start(self):
+        def override_on_enable(args, **kwargs):
+            self.systemctl(args, **kwargs)
+            if "enable" in args and "--no-reload" not in args:
+                self.service.return_value["DropInPaths"] = "/etc/foreign.conf"
+
+        self.commands.side_effect = override_on_enable
+        with self.assertRaisesRegex(ValueError, "override"):
+            m.manage(self.bundle, "apply")
+        self.assertEqual([call.args[0] for call in self.commands.call_args_list], [
+            [m.SYSTEMCTL, "daemon-reload"], [m.SYSTEMCTL, "enable", m.UNIT],
+        ])
+        self.enroll.assert_not_called()
+
+    def seed_interrupted_install(self):
+        # The old installer started the pinned service, then stopped before
+        # enrollment because its final inspection observed NeedDaemonReload=yes.
+        m.install(self.bundle, json.loads(self.bundle.read("release.json")))
+        (self.units / m.UNIT).symlink_to(self.base / m.UNIT)
+        (self.units / "multi-user.target.wants" / m.UNIT).symlink_to(self.base / m.UNIT)
+        self.service.return_value.update(LoadState="loaded", FragmentPath=str(self.units / m.UNIT),
+                                         ActiveState="active", MainPID="100", UnitFileState="enabled",
+                                         NeedDaemonReload="yes")
+
+    def test_plan_and_apply_resume_owned_stale_service_without_restart(self):
+        self.seed_interrupted_install()
+        with redirect_stdout(io.StringIO()) as output:
+            m.manage(self.bundle, "plan")
+        self.assertIn("reload", output.getvalue().lower())
+        self.commands.assert_not_called()
+        self.enroll.assert_not_called()
+        m.manage(self.bundle, "apply")
+        self.commands.assert_called_once_with([m.SYSTEMCTL, "daemon-reload"], check=True)
+        self.enroll.assert_called_once_with()
+
+    def test_resume_refuses_override_revealed_by_reload_before_enrollment(self):
+        self.seed_interrupted_install()
+
+        def override_on_reload(args, **kwargs):
+            self.systemctl(args, **kwargs)
+            if "daemon-reload" in args:
+                self.service.return_value["DropInPaths"] = "/etc/foreign.conf"
+
+        self.commands.side_effect = override_on_reload
+        with self.assertRaisesRegex(ValueError, "override"):
+            m.manage(self.bundle, "apply")
+        self.commands.assert_called_once_with([m.SYSTEMCTL, "daemon-reload"], check=True)
+        self.enroll.assert_not_called()
+
     def test_installed_running_release_needs_no_systemd_command(self):
         m.manage(self.bundle, "apply")
         self.service.return_value.update(LoadState="loaded", ActiveState="active",
@@ -164,6 +228,53 @@ class BootstrapTests(unittest.TestCase):
         with patch.object(os, "geteuid", return_value=1000):
             m.manage(self.bundle, "apply")
         self.commands.assert_not_called()
+
+
+@unittest.skipUnless(Path("/usr/bin/sha256sum").is_file() and Path("/usr/bin/python3").is_file(),
+                     "requires the target OS checksum tool and Python")
+class ActivationCommandTests(unittest.TestCase):
+    def test_interrupted_verified_command_cleans_its_private_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "bootstrap"
+            root.mkdir()
+            (root.parent / "lib").symlink_to(Path(builder.__file__).resolve().parent.parent / "lib", target_is_directory=True)
+            (root / "management.py").write_text(
+                "import pathlib, signal, sys\nprint(pathlib.Path(sys.argv[0]).parent, flush=True)\nsignal.pause()\n"
+            )
+            (root / m.UNIT).write_text("fixture")
+            archive = root / "vendor.tgz"
+            with tarfile.open(archive, "w:gz") as vendor:
+                for name in ("tailscale", "tailscaled"):
+                    item = tarfile.TarInfo("tailscale_1.2.3_arm64/" + name)
+                    item.size = 1
+                    vendor.addfile(item, io.BytesIO(b"x"))
+            pin = root / "pin.json"
+            manifest = {"version": "1.2.3", "archiveSha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+                        "files": {name: hashlib.sha256(b"x" if name != m.UNIT else b"fixture").hexdigest()
+                                  for name in m.FILES}}
+            pin.write_text(json.dumps(manifest))
+            with patch.object(builder, "__file__", str(root / "package.py")):
+                builder.package(pin, archive, root)
+                manifest["files"]["tailscale"] = "0" * 64
+                pin.write_text(json.dumps(manifest))
+                wrong_output = root / "wrong-output"
+                wrong_output.mkdir()
+                with self.assertRaisesRegex(ValueError, "pinned release manifest"):
+                    builder.package(pin, archive, wrong_output)
+            with subprocess.Popen(["/bin/sh", str(root / "plan.txt")], cwd=root, start_new_session=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
+                try:
+                    self.assertTrue(select.select([proc.stdout], [], [], 8)[0], "verified command did not start")
+                    stage = Path(proc.stdout.readline().strip())
+                    self.assertTrue(stage.name.startswith("sparkwerx-bootstrap."))
+                    self.assertTrue((stage / "p.pyz").is_file())
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.communicate(timeout=8)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertFalse(stage.exists())
+                finally:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGKILL)
 
 
 if __name__ == "__main__":

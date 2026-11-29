@@ -21,8 +21,9 @@ def evidence_path(nodes, port):
 
 def fingerprint(nodes, endpoints, port):
     directory = Path(__file__).resolve().parent
-    implementation = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                      for p in sorted(directory.glob("qualify*.py"))}
+    # Include the client locator shipped as part of the standalone GPU worker.
+    sources = [*directory.glob("qualify*.py"), directory / "tailscale_cli.py"]
+    implementation = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     observations = []
     for node, paths in zip(nodes, endpoints):
         observations.append({
@@ -41,6 +42,11 @@ def prior_evidence(nodes, endpoints, port):
         record = json.loads(evidence_path(nodes, port).read_text())
     except (OSError, ValueError):
         return False
+    return current_evidence(record, nodes, endpoints, port)
+
+
+def current_evidence(record, nodes, endpoints, port):
+    """Compare a specific historical GPU run to the observations on both live nodes."""
     if not isinstance(record, dict) or record.get("fingerprint") != fingerprint(nodes, endpoints, port):
         return False
     ranks = record.get("ranks")
@@ -104,3 +110,4 @@ def record_qualification(nodes, endpoints, port, results):
     finally:
         if filename:
             os.unlink(filename)
+    return record

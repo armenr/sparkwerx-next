@@ -12,7 +12,7 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from lib import qualify, qualify_rank
+from lib import qualify, qualify_rank, transport
 
 
 class QualificationTests(unittest.TestCase):
@@ -20,6 +20,7 @@ class QualificationTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.enterContext(patch("lib.tailscale_cli.MANAGED_TAILSCALE", self.root / "uninstalled"))
         self.peers = ["ada@pilot.test.invalid", "sam@sibling.test.invalid"]
         self.endpoints = [[{"roce": f"rdma{rank}_{path}", "ipv4": []} for path in range(2)] for rank in range(2)]
         shim = self.root / "tailscale"
@@ -83,6 +84,15 @@ class QualificationTests(unittest.TestCase):
             print(json.dumps({"result": record}))
             """))
         shim.chmod(0o755)
+        factory_python = self.root / "factory-python"
+        factory_python.write_text(f"#!{sys.executable}\n" + textwrap.dedent(f"""\
+            import os, sys
+            assert sys.argv[1:] == ["-u", "-"]
+            # The fixture protocol is shared; only the launcher differs.
+            os.execv(sys.executable, [sys.executable, {str(shim)!r}, "ssh", "fixture@local", "python3 -u -"])
+            """))
+        factory_python.chmod(0o755)
+        self.enterContext(patch.object(transport, "FACTORY_PYTHON", str(factory_python)))
         self.calls = self.root / "calls"
         env = patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.defpath,
                          QUAL_CALLS=str(self.calls), QUAL_FAULT="")
@@ -111,6 +121,23 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual([json.loads(line) for line in self.calls.read_text().splitlines()],
                          [[self.peers[1], 1, True], [self.peers[0], 0, True], [self.peers[1], 1, True]])
         self.assertEqual([r["rank"] for r in received], [0, 1])
+
+    def test_local_standalone_and_both_mixed_rank_orders_use_the_factory_worker(self):
+        local = transport.LOCAL
+        code, report = self.invoke([local])
+        self.assertEqual(code, 0, report)
+        self.assertEqual(json.loads(self.calls.read_text()), ["fixture@local", 0, False])
+        for position in (0, 1):
+            peers = self.peers.copy()
+            peers[position] = local
+            with self.subTest(local_rank=position):
+                self.calls.unlink()
+                code, report = self.invoke(peers, self.endpoints)
+                self.assertEqual(code, 0, report)
+                observed = [json.loads(line) for line in self.calls.read_text().splitlines()]
+                self.assertIn(["fixture@local", position, True], observed)
+                self.assertIn([peers[1 - position], 1 - position, True], observed)
+                self.assertEqual(len(observed), 3)
 
     def test_pair_rejects_invalid_transport_counter_identity_or_gpu_result(self):
         for fault in ("socket", "counters", "tiny", "no-send", "wrong-version", "duplicate", "wrong-result", "mixed-version", "bad-gid", "malformed-survey", "corrupt-fingerprint"):

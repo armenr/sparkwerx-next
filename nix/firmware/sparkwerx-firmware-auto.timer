@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the Spark firmware maintenance window
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00 UTC
+Unit=sparkwerx-firmware.service
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -17,5 +17,115 @@
     "tagPattern": "v(?P<version>[0-9]+\\.[0-9]+\\.[0-9]+)",
     "manifest": "nix/tailscale-release.json",
     "versionKey": "version"
+  },
+  {
+    "name": "Nix runtime",
+    "kind": "nix-channel",
+    "manifest": "nix/userland/bootstrap/release.json",
+    "versionKey": "runtime.version",
+    "source": "https://channels.nixos.org/nix-latest/install",
+    "artifactKey": "runtime.archiveSha256",
+    "asset": "runtime"
+  },
+  {
+    "name": "Nix installer",
+    "kind": "nix-channel",
+    "manifest": "nix/userland/bootstrap/release.json",
+    "versionKey": "installer.version",
+    "source": "https://channels.nixos.org/nix-latest/nix-installer",
+    "artifactKey": "installer.sha256",
+    "asset": "installer"
+  },
+  {
+    "name": "Codex CLI",
+    "kind": "release",
+    "manifest": "nix/assistants/codex-release.json",
+    "versionKey": "version",
+    "source": "https://github.com/openai/codex/releases",
+    "repo": "openai/codex",
+    "revisionKey": "revision",
+    "tagPattern": "rust-v(?P<version>[0-9]+\\.[0-9]+\\.[0-9]+)"
+  },
+  {
+    "name": "Claude Code",
+    "kind": "claude-code",
+    "manifest": "nix/assistants/claude-code.json",
+    "versionKey": "version",
+    "source": "https://downloads.claude.ai/claude-code-releases/stable",
+    "artifactKey": "platforms.linux-arm64"
+  },
+  {
+    "name": "ChatGPT Desktop",
+    "kind": "signed-desktop",
+    "manifest": "nix/assistants/desktops/pins.json",
+    "versionKey": "chatgpt.version",
+    "source": "https://persistent.oaistatic.com/codex-app-prod/linux/deb/dists/stable/InRelease",
+    "asset": "chatgpt",
+    "artifactKey": "chatgpt"
+  },
+  {
+    "name": "Claude Desktop",
+    "kind": "signed-desktop",
+    "manifest": "nix/assistants/desktops/pins.json",
+    "versionKey": "claude-desktop.version",
+    "source": "https://downloads.claude.ai/claude-desktop/apt/stable/dists/stable/InRelease",
+    "asset": "claude-desktop",
+    "artifactKey": "claude-desktop"
+  },
+  {
+    "name": "Devbox",
+    "kind": "devbox",
+    "manifest": "nix/userland/tools/releases.json",
+    "versionKey": "devbox.version",
+    "source": "https://github.com/jetify-com/devbox/releases",
+    "artifactKey": "devbox"
+  },
+  {
+    "name": "Hyprland",
+    "kind": "release",
+    "manifest": "nix/sessions/default.nix",
+    "nixVersionAssertion": "hyprland",
+    "source": "https://github.com/hyprwm/Hyprland/releases",
+    "repo": "hyprwm/Hyprland",
+    "tagPattern": "v?(?P<version>[0-9]+\\.[0-9]+\\.[0-9]+)"
+  },
+  {
+    "name": "Hyprland desktop portal",
+    "kind": "release",
+    "manifest": "nix/sessions/default.nix",
+    "nixVersionAssertion": "xdg-desktop-portal-hyprland",
+    "source": "https://github.com/hyprwm/xdg-desktop-portal-hyprland/releases",
+    "repo": "hyprwm/xdg-desktop-portal-hyprland",
+    "tagPattern": "v?(?P<version>[0-9]+\\.[0-9]+\\.[0-9]+)"
+  },
+  {
+    "name": "Noctalia Shell",
+    "kind": "session",
+    "manifest": "nix/sessions/sources.json",
+    "component": "shell"
+  },
+  {
+    "name": "Noctalia Greeter",
+    "kind": "session",
+    "manifest": "nix/sessions/sources.json",
+    "component": "greeter"
+  },
+  {
+    "name": "Luciole",
+    "kind": "session",
+    "manifest": "nix/sessions/sources.json",
+    "component": "files"
+  },
+  {
+    "name": "Umbriel",
+    "kind": "session",
+    "manifest": "nix/sessions/sources.json",
+    "component": "compositor"
+  },
+  {
+    "name": "Umbriel desktop portal",
+    "kind": "session",
+    "manifest": "nix/sessions/sources.json",
+    "component": "portal"
   }
 ]

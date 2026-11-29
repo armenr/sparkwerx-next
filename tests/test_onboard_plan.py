@@ -138,6 +138,20 @@ def probe_cloned_install(facts, boot_id, gpu_uuid):
 
 
 class OnboardPlanTests(unittest.TestCase):
+    def test_factory_build_and_ota_release_metadata(self):
+        probe = runpy.run_path(str(REPO / "lib" / "inspect_spark.py"))["dgx_release"]
+        factory = 'DGX_SWBUILD_VERSION="7.6.0"'
+        ota = 'DGX_OTA_VERSION="7.6.1"'
+        for contents, expected in (
+            (factory, "7.6.0"),
+            (factory + '\nDGX_OTA_VERSION=""', "7.6.0"),
+            (ota + "\n" + factory, "7.6.1"),
+            (factory + "\n" + ota, "7.6.1"),
+            ("DGX_NAME=DGX Spark", None),
+        ):
+            with self.subTest(contents=contents), patch.dict(probe.__globals__, read=lambda _: contents):
+                self.assertEqual(probe(), expected)
+
     def setUp(self):
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
@@ -249,7 +263,7 @@ class OnboardPlanTests(unittest.TestCase):
                 subcommands.insert(0, "cluster")
         options = [] if port is None else ["--port", str(port)]
         result = subprocess.run(
-            [str(REPO / "sparkwerx"), *subcommands, *options, *flags, *targets],
+            [sys.executable, str(REPO / "tests/fleet_cli_fixture.py"), *subcommands, *options, *flags, *targets],
             cwd=self.work, env=env, text=True, capture_output=True, timeout=15,
         )
         report = result.stdout + result.stderr
@@ -363,6 +377,26 @@ class OnboardPlanTests(unittest.TestCase):
         self.assertEqual(code, 2, report)
         self.assertIn("usage", report.lower())
         self.assertFalse(self.calls.exists())
+
+    def test_qualify_local_uses_local_inspection_and_the_existing_gpu_worker(self):
+        from lib.transport import LOCAL
+
+        node = {"peer": LOCAL, "issues": []}
+        with (patch.object(sys, "argv", ["sparkwerx", "qualify", "local"]),
+              patch("lib.commission.inspect_nodes", return_value=[node]) as inspect,
+              patch("lib.qualify.qualify", return_value=1) as qualify,
+              redirect_stdout(StringIO())):
+            self.assertEqual(runpy.run_path(str(REPO / "sparkwerx"))["main"](), 1)
+        self.assertEqual(inspect.call_args.args[0], [LOCAL])
+        qualify.assert_called_once_with([LOCAL], None)
+
+    def test_local_is_only_accepted_for_single_target_qualification(self):
+        for action, peers in (("plan", ("local",)), ("qualify", (PILOT, "local")),
+                              ("qualify", ("local", SIBLING))):
+            with self.subTest(action=action, peers=peers):
+                code, report = self.cli(*peers, action=action)
+                self.assertEqual(code, 2, report)
+                self.assertFalse(self.calls.exists())
 
     def test_invalid_port_is_rejected_before_any_inspection(self):
         code, report = self.cli(PILOT, SIBLING, port=2)

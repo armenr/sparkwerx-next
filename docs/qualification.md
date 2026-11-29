@@ -36,3 +36,84 @@ At revision `528c313`, the Mac ran `nix run . -- onboard --apply` with both dest
 The flake's subsequent reversed-order plan verified both venvs, reported zero configuration changes and found a qualification receipt for the current boot. These short measurements describe the commissioning workload on the observed fabric configurations.
 
 A later run in the same boot at revision `70a3b84` selected RoCE v1 at index 0. It again verified both ranks and both hardware paths, completing eight reductions in 3.136 ms on the slower rank. This revision binds each rank's receipt to a digest of its eligible GID mappings. The reversed-order plan reread those mappings and reported a current receipt and zero changes.
+
+## One portable NCCL build on both Sparks
+
+At revision `36126fa`, the workstation ran the public `./sparkwerx onboard --apply --runtime-bundle DIR` command against both physical Sparks using the existing fabric. Both Sparks installed NCCL 2.32.7. Each `libnccl.so.2` matched the selected bundle's library SHA-256, `bd7688f7042ce0938fc3a67d41678e0e37e27365a8ac0fdd2ae9608373669956`.
+
+Both ranks completed eight 4 MiB all-reduces over RoCE v1 at GID index 0. Each rank verified all 1,048,576 float results and reported two send channels and two receive channels over `NET/IB`. Both physical HCAs carried traffic. The table sums their byte-counter increases on each rank.
+
+| Rank | Transmitted bytes | Received bytes |
+| --- | ---: | ---: |
+| 0 | 36,012,860 | 36,012,932 |
+| 1 | 36,012,936 | 36,012,860 |
+
+The subsequent read-only plan selected the same bundle and reversed the two destinations. It reported `Configuration plan: no-change` and `Qualification record for this boot and setup: present`. This run qualifies workstation deployment to an existing pair. Fresh on-box setup remains a separate hardware qualification. [Runtime bundle procedure](cluster-onboarding.md#select-a-portable-nccl-runtime)
+
+## On-box preview on the existing fleet
+
+Both ordinary accounts cloned revision `1ddb1b6` into temporary directories on their own Sparks and ran `./sparkwerx setup --plan`. The pilot previewed the first-member role and the sibling previewed standalone. Both plans recognized their GPU runtimes and returned zero runtime changes. Factory firmware discovery identified NVIDIA Founders Edition hardware, an active AC supply and three cached update offers per node. [Firmware evidence](firmware.md)
+
+The full baseline plans returned `insufficient`. The sibling had no Nix installation and its system manager reported `starting` while graphics and firmware services were running. The pilot retained a legacy Nix installer receipt with different planner settings. On both Sparks Tailscale SSH started a child of the active daemon in a separate login session scope. Earlier service inspection treated this child as a separate daemon. These findings came from read-only plans before local role activation.
+
+Graphics preflight confirmed the factory NVIDIA userspace on both Sparks. The pilot's earlier headless setting left GDM inactive. The sibling's active GDM runtime policy disabled Wayland. Both retained the native Ubuntu on Xorg entry and the executables needed for the guarded greeter trial. A successful physical login requires its own observation. [Local sessions and fallback](local-sessions.md)
+
+## Standalone, first member and direct join from the public checkout
+
+On November 29, 2026, both ordinary accounts ran the wizard from public revision `d3b86cd20f194767774b07a766ee736e4e81d0a0`. The sibling's full factory plan completed and identified the software it would install. We used `--cluster-only` for the physical commissioning rehearsal to preserve the existing account environments, Tailscale enrollments and factory services.
+
+1. On the pilot, `setup --apply --cluster-only --role standalone` verified 1,048,576 local floats. The subsequent standalone plan reported zero changes.
+2. On the same pilot, `setup --apply --cluster-only --role first` verified the local GPU again and issued its cluster ID, hardware fingerprint, port 0 and assigned login. The joining Spark used that handoff directly.
+3. The joining Spark verified its own GPU, then ran eight 4 MiB reductions with the first member over the attached cable. Each rank verified all 1,048,576 values, negotiated RoCE v1 at local GID index 0 and reported two send and two receive NET/IB channels. Both HCAs carried traffic on both machines.
+4. The wizard wrote and reread matching membership evidence on both Sparks. The saved-role plan on the joining machine and the independently invoked workstation join plan both reported `Join plan: no-change`. The workstation used the first member's assigned login from the handoff and confirmed a current qualification record.
+
+| Direct join rank | Timed reductions | Transmitted bytes | Received bytes |
+| --- | ---: | ---: | ---: |
+| Joining Spark, rank 0 | 2.987 ms | 36,012,636 | 36,013,304 |
+| First Spark, rank 1 | 2.982 ms | 36,013,304 | 36,012,640 |
+
+The workstation retained both matching receipts, the private recovery handoff and a copy of the selected portable NCCL library verified against its SHA-256. This records the pre-wipe pair. Full application installation, physical desktop logins and rejoin after factory recovery have their own acceptance checks. [Recovery procedure](factory-recovery.md)
+
+At `bde6338`, the joining Spark's full setup plan selected the release's `#nccl-portable`. Its cluster-only plan verified the installed runtime. The workstation repeated the role-aware join with the archived bundle. Both GPUs verified all 1,048,576 results over two send and two receive NET/IB channels per rank. Eight 4 MiB reductions took 3.034 ms on the slower rank. The workstation and joining Spark both reread the new receipt and reported `Join plan: no-change`.
+
+The joining Spark separately reported `Local setup plan: insufficient` because its existing Tailscale 1.102.4 service had `NeedDaemonReload=yes` in systemd. It was active, enabled, and reachable over SSH. After the sibling rebooted, the unit reported `NeedDaemonReload=no` and its local GPU passed again. [Management inspection](management-bootstrap.md#enroll-from-the-spark-console)
+
+## Physical cold rejoin and pilot reboot
+
+On November 29, 2026, the recovered first member returned to the factory graphical desktop on DGX OS 7.6.0. The new ordinary account reproduced the original cluster UUID, physical GB10 and port 0 handoff. Pinned Nix 2.36.0 and Tailscale 1.104.7 were active. The workstation verified the replacement's assigned DNS, stable Tailscale ID and Unix account after the tailnet administrator restored its machine tag and permitted that account in the SSH rule. The local `--cluster-only` setup plan returned no changes.
+
+The pre-wipe role transitions ran at `d3b86cd`. Two fixes encountered on the stock image brought the recovery checkout to `cb7257f` with the original portable NCCL 2.32.7 runtime. The independent workstation used `qualify` for the pilot and `cluster join --plan`, `--apply`, then `--plan` in first/join order. Only the pilot rebooted between the first two runs below. Its enrolled identity persisted, its boot ID changed, and the surviving member's boot ID stayed the same.
+
+| Workstation run | RoCE version | Slowest rank, 8 × 4 MiB | Rank 0 TX / RX bytes | Rank 1 TX / RX bytes |
+| --- | --- | ---: | ---: | ---: |
+| Cold rejoin, `cb7257f` | v1 | 3.047 ms | 36,012,716 / 36,012,340 | 36,012,340 / 36,012,716 |
+| After pilot reboot, `cb7257f` | v2 | 3.931 ms | 36,649,072 / 36,648,912 | 36,648,912 / 36,649,072 |
+| Integrated delivery, `eb83947` | v2 | 2.933 ms | 36,589,004 / 36,589,088 | 36,589,088 / 36,589,004 |
+
+Each run verified 1,048,576 reduced values **on each GPU**, two send and two receive NCCL NET/IB channels per rank, and increasing TX and RX counters on each of the two selected HCAs per node. The table sums those hardware counters per rank. The timing covers eight reductions and is a functional qualification measurement.
+
+On the new boot, the previous proof required renewal. After the collective, both accounts returned the same fresh receipt for their original roles, partner and socket. Every repeat join plan reported `no-change`. The integrated delivery used the normal workstation command with the verified installed runtimes. After reboot the factory display manager, Nix socket and Tailscale service were active. The NVIDIA telemetry service was disabled and inactive, and both optional consent markers were absent.
+
+This rehearsal covered cluster-only commissioning. Initial setup on the recovered Spark used manually verified LAN SSH. The first-contact trial with no prearranged LAN session and the physical Hyprland/Noctalia logins have separate acceptance. [First contact](https://github.com/armenr/sparkwerx-next/issues/10) · [Graphical baseline](https://github.com/armenr/sparkwerx-next/issues/3)
+
+## Enrolled pair and full setup refusal
+
+The workstation tested revision `20946b95da069f3bf92dc410273d61fb048c17c0` on the existing two Sparks. Both physical GPUs, boots and installed runtime fingerprints still matched the earlier records. The eligible RoCE GID sets had changed on both members. The preflight reported zero configuration changes and requested fresh qualification. The public `cluster join --apply` ran eight 4 MiB all-reduces over RoCE v1 and NVIDIA NET/IB. Each rank verified 1,048,576 values, reported two send and two receive channels, and showed TX and RX traffic on both HCAs. The slower rank took 2.954 ms for the eight reductions. Both nodes returned matching fresh receipts and the repeat `cluster join --plan` reported `no-change`.
+
+The full-setup refusal was exercised separately through the public wizard in a disposable two-member fixture. A pre-existing ChatGPT desktop launcher caused the ordinary account preflight to refuse installation. Both members retained their records and receipts, and the fleet plan stayed at `no-change`. Removing the conflict allowed the first member to complete full setup and its GPU check. Other cases covered failed management repair, failed GPU qualification, a changed boot and changed runtime. The combined source suite ran 394 tests with two conditional skips. The Darwin packaged operator check and GitHub ARM64 operator check passed. [Readiness regressions](../tests/test_setup.py) · [ARM64 check](https://github.com/armenr/sparkwerx-next/actions/runs/46288336407)
+
+As a control for the private handoff, a fresh workstation client used the earlier, independently verified enrollment record for the recovered Spark. The public verifier matched its actual account and device. With a stale expected device ID, the verifier rejected both the SparkWerx-managed pilot and the sibling with its distribution Tailscale provider. Each invocation used an empty client profile, no user SSH config or agent, and the current host key supplied by the authorized Tailscale client. These checks cover the previously verified enrollment and stale identity controls. [Console procedure](management-bootstrap.md)
+
+### Physical console handoff
+
+On November 29, 2026 at 17:25 UTC, the attended replay passed on the enrolled pilot at `20946b95da069f3bf92dc410273d61fb048c17c0`. The operator used the private `management handoff` values from the Spark. On the authorized Mac, `management verify` opened a fresh Tailscale SSH session and matched the effective Unix account, assigned DNS name and stable device ID. The Mac used an empty temporary profile with no saved SSH host details or agent. The private receipt recorded the revision, successful exit and isolated profile. First contact beginning with an unenrolled Spark on stock media remains open in [issue #10](https://github.com/armenr/sparkwerx-next/issues/10).
+
+## Recovered pilot graphical preview
+
+The workstation reverified the enrolled device and ordinary Unix account, then ran the public full first-member plan on the pilot at `20946b95`. Its management, setup, session and firmware code matched the reviewed `8df9f93` checkout. The pilot’s saved cluster-only role was ready, and its live GPU and recorded partner matched the recovery packet. The account had no Home Manager generation or pending transaction. Nix 2.36.0 and its local daemon were verified.
+
+The full plan returned `insufficient`. The systemd-managed Tailscale service was active, enabled and current, but the ownership check refused a legitimate SSH process tree. The service’s main process had a root `be-child ssh-monitor` child in the same service cgroup. Its declared UID matched the ordinary SSH user. The unprivileged `be-child ssh` worker was the monitor’s child in that user’s logind session scope. The existing check required the worker to be a direct child of the main process. The next test must recognize that specific topology and retain refusal of an unrelated daemon. [Provider ownership](../bootstrap/management.py) · [Setup acceptance](delivery-proposal.md#graphical-pilot-acceptance)
+
+Factory GDM was active, with runtime Wayland selection disabled. The additional sessions were unregistered. The ordinary-user graphical preflight verified the GB10 userspace, and its kernel modeset observation remained unknown. The selected physical route was a guarded greetd trial with recovery to GDM. The factory firmware provider was ready with ten reported devices and zero offered targets. Its enabled stable catalog was about three hours old. The AC state was unknown and the firmware schedule was unenrolled. These are pre-installation observations. [Graphical trials](local-sessions.md) · [Firmware pilot](firmware.md#observe-a-check-only-pilot-in-gnome)
+
+The workstation repeated the same full setup preview at `0c80ad4fa25d6909961bdb498bb1f789e2e4c40b` after verifying the same account, enrolled device, first-member GPU and stored partner. The management provider recognized the legitimate monitor and session worker. The public plan reported verified management, a proposed account environment, check-only firmware enrollment, desktop policy and session registration, and the selected portable GPU runtime. It returned `Local setup plan: changes` with exit 0. The pilot retained cluster-only readiness. The workstation also staged the selected graphical package cache in the ordinary account, where Nix verified contents and signatures for all 537 store paths. Full setup, physical logins and the final pair proof remain pending. [Fix and regression](https://github.com/armenr/sparkwerx-next/commit/b28b1b0) · [Pilot acceptance](delivery-proposal.md#graphical-pilot-acceptance)

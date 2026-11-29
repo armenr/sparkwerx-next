@@ -1,44 +1,73 @@
 # Operator journeys
 
-**Accepted entry points and baseline, November 29, 2026.** A clone on a factory-fresh DGX starts setup after NVIDIA first boot. A workstation clone supports fleet administration. Both use the same release, inventory and qualification checks. Remote administration has physical acceptance. The local wizard, join handoff and cold-rejoin acceptance are in development.
+Start a factory Spark at its terminal after NVIDIA first boot. Once access is established, an operator can use an authenticated interactive terminal from a workstation for the same on-node commands. A separate fleet command can complete a declared join when the workstation is authorized to reach both machines. The role and its verification records belong to each Spark's ordinary Unix account.
+
+### First contact after a wipe
+
+An operator should be able to go from first boot to a verified management login without hunting for a DHCP address, copying a host-key fingerprint to a workstation or setting up a temporary LAN SSH session by hand. If a supported deployment still needs a local-network connection, SparkWerx should guide discovery and verification of the intended machine in one flow. The physical recovery rehearsal used manually pinned LAN SSH so that the workstation operator could drive the Spark's local terminal.
+
+On stock media today, open Terminal **on the Spark**, clone the repo and run the wizard there. Complete local sudo and browser enrollment. For a fleet, run `./sparkwerx management handoff` as the ordinary local user. At the workstation, run `./sparkwerx management verify` and enter the login and stable device ID shown on the Spark. A successful result checks the actual remote account, assigned DNS name and stable device ID over Tailscale SSH. Repeat the handoff at the console if the original enrollment output was lost. A replacement can need its previous machine tag and an SSH rule permitting the new Unix account. These are separate from browser sign-in.
+
+Acceptance for a future cold-start trial starts with an operator who has no saved LAN address or SSH session. Record every manual handoff through the first verified fleet login. A prepared USB, first-boot setup on the device and guided discovery are candidates. The implementation remains open. [First-contact and recovery-media work](https://github.com/armenr/sparkwerx-next/issues/10)
+
+## Operator account
+
+Use `sparkle` as the human administrator on every freshly provisioned node. Give each node a distinct hostname. On NVIDIA’s **Information Sharing Settings** screen, switch off optional analytics, usage sharing and crash reporting before continuing. Verify the choices from the installed system after enrollment and reboot. [NVIDIA first boot](https://docs.nvidia.com/dgx/dgx-spark/first-boot.html#what-to-expect-during-setup) Run the wizard and desktop applications as this ordinary user, and use local `sudo` when a step changes host state. Tailscale SSH uses the operator’s authenticated tailnet identity and the local Unix destination `sparkle@<assigned-DNS-name>`. Each Spark has its own credentials and enrollment.
+
+Scheduled work runs under the identity declared by its systemd unit. It needs no separate interactive maintenance login. Home Manager, the GPU runtime and the role records belong to the operator’s account. Keep the surviving member on its verified account throughout a peer recovery. Keep it as the comparison during graphical acceptance on the pilot. When its own account transitions, check the new SSH login, account-owned state and pair proof.
+
+For this release, enter the username and hostname in NVIDIA first boot and supply the verified management destination to the CLI. A follow-up will let the CLI read a user-owned fleet configuration on the machine running it, whether that is a Spark or the operator’s workstation. It should express a fleet-wide operator account and each node’s hostname and management destination. Keep hardware and enrollment checks live. File format, path and schema are open. [Baseline and follow-up work](https://github.com/armenr/sparkwerx-next/issues/3)
 
 ## First run on a Spark
 
-After NVIDIA first boot, the owner connects the ordinary management network, logs into the local Unix account and clones SparkWerx. Launching the checkout must work with factory Python before Nix, Tailscale or the private agent skills are installed. On an unconfigured Spark the first question is **what are you setting this Spark up to do?**
+Connect the ordinary management network, sign in to the intended Unix account and clone the selected SparkWerx release. Run `./sparkwerx` from the checkout. On a recognized Spark, the wizard asks **what are you setting this Spark up to do?** It shows a plan and asks whether to apply. Factory Python runs the entry point. The private skills submodule is optional. `./sparkwerx setup --plan` and `--apply` provide the same workflow for explicit role selections.
 
-| Choice | What the owner supplies | What SparkWerx does | First successful outcome |
-| --- | --- | --- | --- |
-| Standalone Spark | This machine's intended account and software selections. | Applies the shared baseline, guides tailnet enrollment and runs the local GPU check. | One usable Spark. Reopening setup recognizes it and shows any drift. |
-| First member of a new cluster | A new cluster name or identifier and this node's selections. A sibling can arrive later. | Applies the same baseline and local checks, records the cluster identity, and gives the owner the information needed to add a member. | First member ready and waiting. A standalone Spark can enter this state while retaining its existing installation. |
-| Additional member of an existing cluster | An existing cluster/member selected or identified by the owner, plus the permitted account on that member. | Establishes this node's baseline, verifies the intended existing member, guides wiring and inspects both endpoints. Runs and verifies a fresh distributed GPU collective before recording membership. | Both members recognize the pair. The operator can see fresh qualification, or when a previous proof has gone stale. |
+| Choice | First plan on this Spark | Successful apply |
+| --- | --- | --- |
+| Standalone Spark | `./sparkwerx setup --plan --role standalone` | The shared baseline is installed or adopted, and the local GPU result is verified. |
+| First member of a new cluster | `./sparkwerx setup --plan --role first --cluster render-lab --port 0` | The local GPU passes without a cable or sibling. Save the **cluster handoff printed by apply**. Obtain the assigned login with `./sparkwerx management handoff`. A display name creates a new cluster UUID. |
+| Additional member | `./sparkwerx setup --plan --role join --cluster "$HANDOFF" --peer "$FIRST_LOGIN"` | The joining GPU passes locally. A successful direct join then verifies the collective and records a matching proof on both members. |
+
+For the selected row, review the plan and run the same command with `--apply`. The first member can generate a UUID if no cluster identifier is supplied. Pass the resulting `UUID/FIRST_GPU_DIGEST/PORT` handoff privately to the joining operator. `FIRST_LOGIN` means the permitted Unix user and **assigned Tailscale DNS name** of the first member. The full handoff binds that lookup to a physical GPU and socket. Full setup selects the locked flake’s `#nccl-portable` output. Plan inspects the local cache offline. Apply realizes the output, verifies its manifest and library, and keeps it available through a direct join. To supply an existing build explicitly, pass `--runtime-bundle "$NCCL_BUNDLE"` on the machine running each command. [Runtime bundle](cluster-onboarding.md#select-a-portable-nccl-runtime)
+
+A full plan that reports `insufficient` identifies a provider refusal. Resolve it and repeat the plan. A plan that reports `needs-privileged-read` means the ordinary account cannot verify the loaded AppArmor profiles. On apply, the wizard requests a read-only administrator check. If a pinned helper or session package is unavailable offline, apply prepares Nix and realizes the required output, then checks the candidate against the host. Account activation, management enrollment, the firmware timer, sandbox policy and graphical registration proceed after those checks pass.
 
 ### Shared baseline and enrollment
 
-1. Inspect factory DGX OS, GPU, local account, installed Nix/Tailscale and previously managed profiles. Adopt verified compatible state. Show versions, software selections, downloads, persistent services, and any local administrator actions before applying the plan.
-2. Bootstrap the selected Nix release on the Spark. The flake owns package selection and updates. Home Manager owns user packages and configuration. Per-user venvs can consume the exact flake-built ARM64 artifact. Keep the factory GPU and OS packages under NVIDIA ownership. [Software inventory](software-inventory.md)
-3. Install or adopt Tailscale, enable the intended SSH access, and walk the owner through the browser sign-in and any required tailnet approval. Confirm the assigned device and Unix account. The owner enters a sudo password locally when needed. Resume at enrollment on a repeated launch if browser authorization is still pending.
-4. Apply the fleet tools, Codex CLI, Claude Code, ChatGPT desktop and Claude Desktop to the ordinary user's graphical environment. Verify the generation, both CLI entry points, both application launchers and the local GPU. A standalone or first member can finish without a sibling or cable.
+- Setup inspects the Spark, existing user environment and management provider. It uses the pinned Nix release, Home Manager and a dedicated NCCL venv. The firmware check and timer use the existing NVIDIA firmware provider. A firmware update or reboot has its own maintenance decision. [User environment](user-environment.md) · [Firmware delivery](https://github.com/armenr/sparkwerx-next/issues/8)
+- Complete Tailscale enrollment and any browser or tailnet approval. Keep a terminal on the Spark available for privileged steps. A local GNOME terminal or an already authenticated interactive login runs those steps on that Spark. Check the console's assigned device identity and account when enabling a new workstation login. [Management bootstrap and verification](management-bootstrap.md)
+- The graphical baseline includes the factory GNOME session, Codex CLI, Claude Code, ChatGPT and Claude Desktop. Their scoped AppArmor attachments may need local sudo. An ordinary account can verify their installed files while lacking permission to see the kernel's loaded profiles. In that case setup reports an incomplete plan and an apply can perform the privileged verification. Verify GUI sign-in on the physical display. [Assistant desktops](assistant-desktops.md)
+- Hyprland and Noctalia are additional local sessions. Their GDM registration, graphical login tests and optional greeter cutover have distinct checks. Preserve working access to GNOME during qualification. [Local session and greeter procedure](local-sessions.md)
 
-Every v1 topology starts with the factory GNOME desktop and its settings. Offer Hyprland and the complete Noctalia desktop as additional login choices. Noctalia Greeter with greetd may serve as the default after successful login/logout across all three sessions and a tested return to GDM. [Graphical v1 inventory](software-inventory.md#selected-for-v1)
+The first member can wait for the second without the cable. Before pair qualification connect the same QSFP socket on both machines and inspect both ConnectX paths. Port 0 is the default. An already connected cable can stay in place. The management login and the collective use their respective management and fabric interfaces. [Cable checkpoint](cluster-onboarding.md#connect-the-cable)
 
-Check firmware during initial setup and periodically thereafter with a flake-defined systemd service and timer. Notify the operator of available versions, failures and required actions. Support approved updates via the factory provider and eligible automatic application in a maintenance window. Coordinate pair updates one member at a time. Verify the effective version after any required restart. [Firmware delivery](https://github.com/armenr/sparkwerx-next/issues/8) · [NVIDIA update guide](https://docs.nvidia.com/dgx/dgx-spark/os-and-component-update.html)
+## Stage the cluster before the desktop
+
+Add `--cluster-only` to the local setup commands when proving a cable or recovering an existing fleet first. Choose and preview the role on each node as usual. The first member supplies the same private handoff. Both nodes verify management access, their selected user-owned GPU runtime, and standalone computation. The join still requires a real distributed GPU result and matching records on both Sparks.
+
+The wizard can adopt an existing verified Tailscale service and a current verified NCCL venv on a Spark with a separately owned profile or an older Nix installation. It checks each node’s library digest and ABI. A missing or drifted GPU runtime needs the pinned Nix bootstrap and `#nccl-portable`, or a trusted `--runtime-bundle DIR` supplied by the operator. A new management service uses the pinned Nix bootstrap and normal enrollment. The wizard records the completed scope. Return to the same account and run `./sparkwerx setup --plan` without the scope flag to preview the complete factory software, local sessions and firmware setup.
 
 ## Remote fleet administration
 
-From a Mac or Linux workstation, a checkout offers fleet administration. A DGX owner can also explicitly choose to administer other nodes. The operator selects already reachable machines and their individual Unix accounts, inspects software and membership, reviews a change plan, applies or resumes an authorized change, and qualifies a single GPU or pair. The existing `onboard --plan|--apply USER@PEER ...` and `qualify` commands have physical evidence for this access path. The controller owns no copy of a node's login password. [Tested workflow](cluster-onboarding.md) · [Physical evidence](qualification.md)
+A workstation checkout with no arguments shows the fleet commands. For a reachable machine, `./sparkwerx onboard --plan "$LOGIN"`, `onboard --apply` and `qualify` inspect the runtime, provision it and test the GPU. The two-destination `onboard` path can provision and qualify a direct pair. These commands have physical acceptance evidence. The local setup wizard creates the ordinary user's role declaration and qualifies the complete local baseline. [Fleet commands](cluster-onboarding.md) · [Physical fleet evidence](qualification.md)
+
+For a declared pair, use the same release on a workstation authorized for both logins. The **first member is the first argument**. The socket comes from its authenticated declaration.
+
+```sh
+./sparkwerx cluster join --plan "$FIRST_LOGIN" "$JOIN_LOGIN"
+./sparkwerx cluster join --apply "$FIRST_LOGIN" "$JOIN_LOGIN"
+./sparkwerx cluster join --plan "$FIRST_LOGIN" "$JOIN_LOGIN"
+```
+
+Use the `--runtime-bundle` option throughout if the deployment selected one. Read-only planning checks node identities, roles, cable, runtimes and available proof. Apply requires both roles to be locally ready, runs a fresh collective over the existing fabric, writes matching membership evidence on both machines and rereads it. A settled pair reports `Join plan: no-change`. A standalone `qualify` or generic pair `onboard` result cannot renew the two role records.
+
+If tailnet policy denies a direct SSH connection from the joining Spark to the first, the local wizard can finish its local baseline and print the workstation join command. Confirm the local GPU passed before switching controllers. A denial need not change either account's SSH authorization.
 
 ## Return visits and recovery
 
-| Situation | What the operator needs to see |
-| --- | --- |
-| Previously modified pilot | Returning its existing headless controller to factory graphical mode is a one-time fleet operation. Reuse compatible state when inexpensive. A general legacy migration is outside v1 acceptance. |
-| Sign-in interrupted, SSH lost, or startup repeated | Which work completed, which external action is pending, and what a retry will change. The same release should converge without reinstalling matching software. |
-| Second Spark arrives later | From the new node, identify the first member and verify authorization. Prompt for the same QSFP socket at both ends when the cable is absent; inspect an already connected cable in place. Management is over the ordinary network. Collective traffic uses ConnectX. |
-| Member rebooted or unreachable | Show recorded membership and last verified evidence separately from current health. Fresh hardware proof requires live endpoints. |
-| Member returned to factory state | Confirm the physical target and restore its management identity. Reinstall the same release, rejoin to the surviving member, repeat local and distributed checks, and verify an empty plan. [Recovery runbook](factory-recovery.md) |
+- **Same role or interrupted setup.** From the original ordinary account, run `./sparkwerx setup --plan` to inspect the saved selection. Run `--apply` to complete enrollment or verify the baseline. If a collective succeeded but the two membership writes were interrupted, retry the same join apply and plan.
+- **Standalone grows into a cluster.** Deliberately choose `--role first` and a cluster name on the existing standalone Spark, review the plan and apply. It retains compatible installations and requalifies the local baseline before offering a handoff. An established `first` or `join` role is bound to its GPU and UUID. During recovery, restore the original role directly.
+- **Reboot or lost access.** A saved partner and receipt describe a previous joint result. Verify both endpoints and refresh the role-aware proof after a reboot, runtime change or fabric identity change. If an endpoint cannot be reached, report current health as unknown.
+- **Factory recovery.** Choose the authorized recovery target and preserve the other member. Save the cluster UUID, both physical GPU digests, original roles and selected port. Re-enroll the recovered account, verify its assigned login independently, and present the original handoff. If the first login changed, direct and workstation joins can update it after both original GPUs pass. A changed physical member requires separate reassignment review. [Pilot-only recovery and rejoin commands](factory-recovery.md#prove-the-cold-start)
 
-## Design decisions to settle
-
-The recommended join flow lets an authorized tailnet identity select the existing member, confirms its SparkWerx cluster identity, and records both physical members after the distributed proof succeeds. Some tailnet policies allow a workstation to reach both Sparks while denying SSH from one Spark to the other. In that case the wizard should explain which access is missing and offer an explicitly selected fleet-admin-assisted join. The remote admin can run the proof from its two authorized sessions. A replaced physical machine or transferred cluster ownership needs an explicit reassignment choice.
-
-For the first release, support one standalone device or one direct pair. Define member identity independently of node count and command-line order. Future topologies can extend the membership model after their data paths are implemented and tested.
+The cluster-only role wizard and the workstation-assisted rejoin passed on the physical pair after the pilot's SSD was erased. A second pilot reboot required a new collective and both nodes retained matching proof. The stock trial used a manually verified LAN terminal for first contact. [Role and login tests](../tests/test_setup.py) · [Recorded hardware results](qualification.md#physical-cold-rejoin-and-pilot-reboot)

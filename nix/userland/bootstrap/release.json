@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "checkedOn": "2026-11-29",
+  "system": "aarch64-linux",
+  "channel": "https://channels.nixos.org/nix-latest/nix-installer",
+  "nixpkgsRevision": "113c61690ba6e41a3ad5d24e97c0e34f87667543",
+  "installer": {
+    "version": "2.36.0",
+    "url": "https://releases.nixos.org/nix/nix-2.36.0/nix-installer-aarch64-linux",
+    "checksums": "https://releases.nixos.org/nix/nix-2.36.0/nix-installer",
+    "size": 37810258,
+    "sha256": "ef11bf8a12d3d62b7cb89a2f2f667b7ec9a44cd5f8c0ceb859b824207338a059"
+  },
+  "runtime": {
+    "version": "2.36.0",
+    "archive": "https://releases.nixos.org/nix/nix-2.36.0/nix-2.36.0-aarch64-linux.tar.xz",
+    "archiveSha256": "ee696971de946d311699f6dd639cccc8c6734aec9a061b8e205de0ce6515e5ae",
+    "storePath": "/nix/store/r86n2x9d817xjk96ljx8hpa72cpn3bxm-nix-2.36.0",
+    "narHash": "sha256-0yKXNcoYVL+A2VHZKJy42i+VJ7KKCyMfK9i6SDkJhZA="
+  },
+  "legacyInstaller": {
+    "version": "2.35.1",
+    "size": 32536352,
+    "sha256": "7e6e2f753144d7f19b16a9fce4b354cb0f46d1d47e6908bfb9186c89e0e0e649"
+  },
+  "legacyRuntimePaths": {
+    "2.35.1": "/nix/store/s0bp03a8pv8qj3qgapn2kpxx33sykljf-nix-2.35.1",
+    "2.35.2": "/nix/store/fw98swa1g4ysvmv6p6m6xf51kzhvpp6p-nix-2.35.2"
+  }
+}

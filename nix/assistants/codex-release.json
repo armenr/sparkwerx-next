@@ -1,0 +1,12 @@
+{
+  "version": "0.172.0",
+  "revision": "3d86e43b075adeba2193ec5c22ac92f55afd82e6",
+  "sourceHash": "sha256-MDLBCNRb/1DNPZWegnF2yFDQU4IdSsgQcYOh0JV3EN8=",
+  "cargoHash": "sha256-baArx7G/DmmT+1k4ykHoBnVU73ta0F+Hai4hWBkHV/Q=",
+  "rustyV8": {
+    "version": "152.2.0",
+    "target": "aarch64-unknown-linux-gnu",
+    "archiveSha256": "1054464a623006cdf5e25ae20877002bf3edb9a2c2f3e64f44a8714742b15e87",
+    "bindingSha256": "3e4d5fecdbe0f98a6017e69d7ca82519a77fb032c5eb5e4cdbecdd3e2ec519d5"
+  }
+}

@@ -1,6 +1,6 @@
 # Working on SparkWerx
 
-Start at [Current work](README.md#current-work) to recover the objective, stage and next action. The [delivery sequence](README.md#proposed-delivery-sequence) records the proposed qualification path. Verify dated evidence against the relevant release and machine before using it for a deployment.
+Start at [Current work](README.md#current-work) to recover the objective, stage and next action. The [delivery sequence](README.md#release-acceptance) records the proposed qualification path. Verify dated evidence against the relevant release and machine before using it for a deployment.
 
 Use the [deployment lifecycle](docs/delivery-proposal.md#deployment-lifecycle) when changing provisioning, Nix roles, fabric or recovery. Keep the per-node path usable on its own. Treat the pilot and sibling as fleet examples. Exercise the relevant transitions through the same entry point an operator uses.
 
@@ -16,7 +16,7 @@ Keep node identities, credentials, private addresses and raw inventories out of 
 
 This public repository owns its deliveries. Start at the [selected delivery in the README](README.md#current-work). Check the issue, relevant PRs and the actual checkout before selecting further work. On resume, read the selected issue and current owner instructions. A physical factory recovery requires separate owner approval after the existing pair passes.
 
-- [Issue #1](https://github.com/armenr/sparkwerx-next/issues/1) owns the commissioning outcome and acceptance. The personal [Project 6](https://github.com/users/armenr/projects/6) owns workflow state. The board uses Todo, In Progress and Done. Contributors without board access can recover the selected delivery and next action from the README and public issue.
+- [Issue #1](https://github.com/armenr/sparkwerx-next/issues/1) records completed cluster-only commissioning. [Issue #10](https://github.com/armenr/sparkwerx-next/issues/10) owns first contact from the physical console through the verified fleet login. The personal [Project 6](https://github.com/users/armenr/projects/6) owns workflow state. The board uses Todo, In Progress and Done. Contributors without board access can recover the selected delivery and next action from the README and public issue.
 - Supporting PR bodies include one standalone declaration such as `Work-IDs: #1`. Reviewers verify each reference identifies an issue in this repository. Close the delivery only after its acceptance evidence is recorded.
 - Use versioned docs for decisions and sanitized evidence. Keep access details and raw hardware inventories private. Verify local Markdown links and run `python3 -B -m unittest discover -s tests` for preview changes.
 - The project adopts `elev8-work-spine/1` from `skills/manage-work-spine/references/method.md` at the exact SKILLS revision pinned by the Git submodule. The method is usable from the instructions here even when the optional private skill bundle is unavailable.

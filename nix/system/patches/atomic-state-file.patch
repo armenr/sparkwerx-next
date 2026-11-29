@@ -1,0 +1,91 @@
+diff --git a/crates/system-manager-engine/src/activate.rs b/crates/system-manager-engine/src/activate.rs
+index fce3d8d..2f6124d 100644
+--- a/crates/system-manager-engine/src/activate.rs
++++ b/crates/system-manager-engine/src/activate.rs
+@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
+ use serde_json::error::Category;
+ use std::collections::HashSet;
+ use std::fs::DirBuilder;
+-use std::io::Seek;
++use std::io::{Seek, Write};
++use std::os::unix::fs::PermissionsExt;
+ use std::path::{Path, PathBuf};
+ use std::{fs, io, process};
+ use thiserror::Error;
+@@ -121,9 +122,33 @@ impl StateV1 {
+     pub fn write_to_file(&self, state_file: &Path) -> Result<()> {
+         log::info!("Writing state info into file: {}", state_file.display());
+         log::debug!("State: {:?}", self);
+-        let writer = io::BufWriter::new(fs::File::create(state_file)?);
+-
+-        serde_json::to_writer(writer, self)?;
++        let dir = state_file
++            .parent()
++            .ok_or_else(|| anyhow!("State file has no parent directory"))?;
++        let permissions = match fs::symlink_metadata(state_file) {
++            Ok(info) if info.is_file() => Some(info.permissions()),
++            Ok(_) => anyhow::bail!("State path is not a regular file: {}", state_file.display()),
++            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
++            Err(e) => return Err(e.into()),
++        };
++        let temp = tempfile::Builder::new()
++            .prefix(".system-manager-state-")
++            .permissions(
++                permissions
++                    .clone()
++                    .unwrap_or_else(|| fs::Permissions::from_mode(0o644)),
++            )
++            .tempfile_in(dir)?;
++        if let Some(existing) = permissions {
++            temp.as_file().set_permissions(existing)?;
++        }
++        let mut writer = io::BufWriter::new(temp.as_file());
++        serde_json::to_writer(&mut writer, self)?;
++        writer.flush()?;
++        temp.as_file().sync_all()?;
++        drop(writer);
++        temp.persist(state_file)?;
++        fs::File::open(dir)?.sync_all()?;
+         Ok(())
+     }
+ }
+@@ -267,3 +292,39 @@ pub(crate) fn get_state_file() -> Result<PathBuf> {
+         .create(SYSTEM_MANAGER_STATE_DIR)?;
+     Ok(state_file)
+ }
++
++#[cfg(test)]
++mod state_file_tests {
++    use super::*;
++    use std::os::unix::ffi::OsStringExt;
++
++    #[test]
++    fn state_replacement_preserves_prior_readers_and_failed_writes() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join(STATE_FILE_NAME);
++        StateV1::default().write_to_file(&path).unwrap();
++        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
++        let prior_reader = fs::File::open(&path).unwrap();
++
++        let mut next = StateV1 {
++            version: 0,
++            ..StateV1::default()
++        };
++        next.write_to_file(&path).unwrap();
++        assert_eq!(
++            serde_json::from_reader::<_, StateV1>(prior_reader)
++                .unwrap()
++                .version,
++            1
++        );
++        assert_eq!(StateV1::from_file(&path).unwrap().version, 0);
++        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o640);
++
++        let before = fs::read(&path).unwrap();
++        next.file_tree
++            .files
++            .insert(std::ffi::OsString::from_vec(vec![0xff]).into());
++        assert!(next.write_to_file(&path).is_err());
++        assert_eq!(fs::read(&path).unwrap(), before);
++    }
++}
