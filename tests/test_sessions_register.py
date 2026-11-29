@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -328,6 +329,26 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn("restore vendor GDM", error.getvalue())
         self.assertFalse(self.host.present(register.STATE))
         self.assertFalse(self.host.present(register.GC_ROOTS))
+
+    def test_accepts_ubuntu_owned_nix_client_and_disables_substitution(self):
+        self.host.write("/usr/bin/nix", "#!/bin/sh\n", mode=0o755)
+        self.host.path(register.UBUNTU_NIX_STORE).symlink_to("nix")
+        host = register.Host(self.host.root, owner=self.host.owner)
+        completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch.object(register.subprocess, "run", return_value=completed) as run:
+            host.nix("--check-validity", A)
+        expected = [
+            str(host.path(register.UBUNTU_NIX_STORE)),
+            "--store",
+            "daemon",
+            "--check-validity",
+            A,
+        ]
+        self.assertEqual(run.call_args.args[0], expected)
+        self.assertEqual(
+            run.call_args.kwargs["executable"], str(host.path("/usr/bin/nix"))
+        )
+        self.assertIn("substitute = false", run.call_args.kwargs["env"]["NIX_CONFIG"])
 
 
 if __name__ == "__main__":

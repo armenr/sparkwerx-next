@@ -45,11 +45,14 @@ OTHER_MENUS = (
 )
 FACTORY_ENTRIES = (
     "ubuntu.desktop",
+    "ubuntu-wayland.desktop",
     "ubuntu-xorg.desktop",
     "gnome.desktop",
+    "gnome-wayland.desktop",
     "gnome-xorg.desktop",
 )
 NIX_STORE = Path("/nix/var/nix/profiles/default/bin/nix-store")
+UBUNTU_NIX_STORE = Path("/usr/bin/nix-store")
 MAX_TEXT = 256 * 1024
 
 
@@ -115,30 +118,38 @@ class Host:
 
     def directory(self, name, *, sticky=False, immutable=False):
         path = self.path(name)
-        properties = path.lstat()
+        try:
+            properties = path.lstat()
+        except FileNotFoundError:
+            raise RegistrationError(
+                f"required directory is missing at {name}"
+            ) from None
         mode = properties.st_mode
         require(
             stat.S_ISDIR(mode)
             and properties.st_uid == self.owner
             and (not mode & 0o022 or (sticky and mode & stat.S_ISVTX))
             and mode & 0o001,
-            "expected a trusted, traversable registration directory",
+            f"expected a trusted, traversable directory at {name}",
         )
         if immutable:
             require(not mode & 0o222, "the Nix export directory is writable")
         return path
 
     def file(self, name, *, executable=False, immutable=False):
-        fd = os.open(self.path(name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            fd = os.open(self.path(name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            raise RegistrationError(f"required file is missing at {name}") from None
         info = os.fstat(fd)
         if (
             not stat.S_ISREG(info.st_mode)
             or info.st_uid != self.owner
             or info.st_mode & (0o222 if immutable else 0o022)
-            or (executable and not info.st_mode & 0o001)
+            or (executable and info.st_mode & 0o005 != 0o005)
         ):
             os.close(fd)
-            raise RegistrationError("expected a trusted registration file")
+            raise RegistrationError(f"expected a trusted file at {name}")
         return os.fdopen(fd, "rb")
 
     def text(self, name, *, immutable=False):
@@ -188,15 +199,25 @@ class Host:
         )
 
     def nix(self, *args):
-        resolved = self.path(NIX_STORE).resolve(strict=True)
-        store = self.path(STORE)
-        require(resolved.is_relative_to(store), "expected the system Nix executable")
+        profile = self.present(NIX_STORE)
+        executable = NIX_STORE if profile else UBUNTU_NIX_STORE
+        resolved = self.path(executable).resolve(strict=True)
+        parent = STORE if profile else UBUNTU_NIX_STORE.parent
+        self.directory(parent, sticky=profile)
+        require(
+            resolved.is_relative_to(self.path(parent)),
+            "expected the system Nix executable",
+        )
         with self.file(
-            "/" + str(resolved.relative_to(self.root)), executable=True, immutable=True
+            "/" + str(resolved.relative_to(self.root)),
+            executable=True,
+            immutable=profile,
         ):
             pass
         result = subprocess.run(
-            [str(resolved), "--store", "daemon", *map(str, args)],
+            [str(self.path(executable)), "--store", "daemon", *map(str, args)],
+            # Nix dispatches its nix-store frontend through argv[0].
+            executable=str(resolved),
             check=False,
             capture_output=True,
             stdin=subprocess.DEVNULL,
@@ -675,6 +696,10 @@ class Registration:
         return self.status()
 
     def change(self, action, argument=None):
+        require(
+            action in {"register", "unregister", "rollback"},
+            "unknown registration action",
+        )
         h = self.host
         record = h.load_record()
         if action == "rollback":
