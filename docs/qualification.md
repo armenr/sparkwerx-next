@@ -76,4 +76,22 @@ The workstation retained both matching receipts, the private recovery handoff an
 
 At `bde6338`, the joining Spark's full setup plan selected the release's `#nccl-portable`. Its cluster-only plan verified the installed runtime. The workstation repeated the role-aware join with the archived bundle. Both GPUs verified all 1,048,576 results over two send and two receive NET/IB channels per rank. Eight 4 MiB reductions took 3.034 ms on the slower rank. The workstation and joining Spark both reread the new receipt and reported `Join plan: no-change`.
 
-The joining Spark separately reported `Local setup plan: insufficient` because its existing Tailscale 1.102.4 service had `NeedDaemonReload=yes` in systemd. It was active, enabled, and reachable over SSH. The cluster test used ordinary accounts. The existing service owner's unit review is open. [Management inspection](management-bootstrap.md#enroll-from-the-spark-console)
+The joining Spark separately reported `Local setup plan: insufficient` because its existing Tailscale 1.102.4 service had `NeedDaemonReload=yes` in systemd. It was active, enabled, and reachable over SSH. After the sibling rebooted, the unit reported `NeedDaemonReload=no` and its local GPU passed again. [Management inspection](management-bootstrap.md#enroll-from-the-spark-console)
+
+## Physical cold rejoin and pilot reboot
+
+On November 29, 2026, the recovered first member returned to the factory graphical desktop on DGX OS 7.6.0. The new ordinary account reproduced the original cluster UUID, physical GB10 and port 0 handoff. Pinned Nix 2.36.0 and Tailscale 1.104.7 were active. The workstation verified the replacement's assigned DNS, stable Tailscale ID and Unix account after the tailnet administrator restored its machine tag and permitted that account in the SSH rule. The local `--cluster-only` setup plan returned no changes.
+
+The pre-wipe role transitions ran at `d3b86cd`. Two fixes encountered on the stock image brought the recovery checkout to `cb7257f` with the original portable NCCL 2.32.7 runtime. The independent workstation used `qualify` for the pilot and `cluster join --plan`, `--apply`, then `--plan` in first/join order. Only the pilot rebooted between the first two runs below. Its enrolled identity persisted, its boot ID changed, and the surviving member's boot ID stayed the same.
+
+| Workstation run | RoCE version | Slowest rank, 8 × 4 MiB | Rank 0 TX / RX bytes | Rank 1 TX / RX bytes |
+| --- | --- | ---: | ---: | ---: |
+| Cold rejoin, `cb7257f` | v1 | 3.047 ms | 36,012,716 / 36,012,340 | 36,012,340 / 36,012,716 |
+| After pilot reboot, `cb7257f` | v2 | 3.931 ms | 36,649,072 / 36,648,912 | 36,648,912 / 36,649,072 |
+| Integrated delivery, `eb83947` | v2 | 2.933 ms | 36,589,004 / 36,589,088 | 36,589,088 / 36,589,004 |
+
+Each run verified 1,048,576 reduced values **on each GPU**, two send and two receive NCCL NET/IB channels per rank, and increasing TX and RX counters on each of the two selected HCAs per node. The table sums those hardware counters per rank. The timing covers eight reductions and is a functional qualification measurement.
+
+On the new boot, the previous proof required renewal. After the collective, both accounts returned the same fresh receipt for their original roles, partner and socket. Every repeat join plan reported `no-change`. The integrated delivery used the normal workstation command with the verified installed runtimes. After reboot the factory display manager, Nix socket and Tailscale service were active. The NVIDIA telemetry service was disabled and inactive, and both optional consent markers were absent.
+
+This rehearsal covered cluster-only commissioning. Initial setup on the recovered Spark used manually verified LAN SSH. The first-contact trial with no prearranged LAN session and the physical Hyprland/Noctalia logins have separate acceptance. [First contact](https://github.com/armenr/sparkwerx-next/issues/10) · [Graphical baseline](https://github.com/armenr/sparkwerx-next/issues/3)

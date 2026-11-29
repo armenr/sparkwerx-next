@@ -70,7 +70,7 @@ Verify each new enrollment against the console's **assigned DNS name, new stable
 
 For a tagged fleet, record the pilot's assigned Tailscale tags before the wipe. Browser enrollment can create a new untagged device on the correct tailnet while the old offline registration retains its tags. Match the new enrollment to the console and have a tag owner assign the intended existing tag to that device in **Machines → Edit tags**. Verify workstation SSH using the new assigned DNS and actual Unix account. [Tailscale device tags](https://tailscale.com/docs/features/tags)
 
-The recovered first member at `cb7257f` reproduced the original cluster handoff, verified 1,048,576 cuBLAS results and returned a no-change local setup plan. Enrollment completed, but the tagged workstation could not initially see the untagged replacement. The restored first member's local proof and the two-member qualification are independent checkpoints.
+The recovered first member at `cb7257f` reproduced the original cluster handoff, verified 1,048,576 cuBLAS results and returned a no-change local setup plan. Restoring the device tag made the replacement visible to the workstation. The tailnet's SSH rule also needed to permit the new Unix user. Once both permissions were in place, the workstation verified the device ID and login, rejoined the pair and repeated qualification after a pilot reboot. [Cold rejoin measurements](qualification.md#physical-cold-rejoin-and-pilot-reboot)
 
 ### Restore the pilot's recorded role
 

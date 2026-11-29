@@ -5,10 +5,11 @@ SparkWerx sets up a standalone NVIDIA DGX Spark or a directly connected pair. At
 ```sh
 git clone https://github.com/armenr/sparkwerx-next.git
 cd sparkwerx-next
+git checkout --detach eb83947147e7c4d6c568535b79f831390b666275
 ./sparkwerx
 ```
 
-Choose **standalone**, **first cluster member**, or **join an existing cluster**. You can preview a role without applying changes, for example with `./sparkwerx setup --plan --role standalone`. The first member gives you a cluster ID and login to use on the joining Spark. A joint GPU test verifies the cable before SparkWerx records the pair. The factory recovery rehearsal and physical graphical logins are tracked separately. [Operator journeys](docs/operator-journeys.md) · [Managed software inventory](docs/software-inventory.md)
+The checkout above selects the integrated commissioning revision tested on the recovered pair. Choose **standalone**, **first cluster member**, or **join an existing cluster**. You can preview a role without applying changes, for example with `./sparkwerx setup --plan --role standalone`. Use `--cluster-only` to reproduce the qualified cluster scope. The first member gives you a cluster ID and login to use on the joining Spark. A joint GPU test verifies the cable before SparkWerx records the pair. [Operator journeys](docs/operator-journeys.md) · [Managed software inventory](docs/software-inventory.md)
 
 **Remote fleet administration is also supported.** From a checkout on your Mac or Linux workstation, use Nix and your existing Tailscale login. The following workflow is implemented and hardware-tested. Supply one destination for a standalone Spark or both destinations for a pair. [Onboarding guide](docs/cluster-onboarding.md)
 
@@ -26,7 +27,7 @@ The v1 baseline starts on a factory-fresh Spark after NVIDIA first boot. Preserv
 
 Both GB10s passed the standalone check and an eight-iteration NCCL 2.32.7 all-reduce over one cable. Both ranks verified 1,048,576 values, and both ConnectX-7 paths carried traffic. The onboarding plan found zero changes when rerun in reverse node order. [Physical commissioning evidence](docs/qualification.md)
 
-The on-box wizard at `d3b86cd` commissioned the pilot as standalone, promoted it to first member and joined the sibling. Both machines recorded the same GPU proof and the repeat join plan reported no changes. After the authorized USB restore, the pilot reached the stock graphical desktop on DGX OS 7.6.0. The recovery wizard at `2abae13` recognized the factory-build version and verified the original GB10 on a new boot. The next physical check is rejoining the surviving member and repeating the collective after a pilot reboot. Full graphical session acceptance follows. [Physical role-aware commissioning](docs/qualification.md#standalone-first-member-and-direct-join-from-the-public-checkout) · [Firmware](https://github.com/armenr/sparkwerx-next/issues/8) · [Recovery](docs/factory-recovery.md)
+The physical cluster-only rehearsal passed. The on-box wizard commissioned a standalone pilot, promoted it to first member and joined the sibling. After USB factory recovery, the pilot rejoined the original cluster under its new account. It rebooted again, reconnected over Tailscale and passed a fresh two-GPU test while the sibling stayed up. Both nodes recorded matching proof and the repeat join plan reported no changes. The integrated delivery at `eb83947` repeated the collective and verified the same outcome. The next operator tests cover simpler first contact and the full graphical baseline. [Physical measurements](docs/qualification.md#physical-cold-rejoin-and-pilot-reboot) · [First contact](https://github.com/armenr/sparkwerx-next/issues/10) · [Graphical acceptance](https://github.com/armenr/sparkwerx-next/issues/3)
 
 The [consolidation record](docs/consolidation.md) covers the useful baseline and graphics work from the earlier implementation. New ports, operator instructions, and acceptance evidence are maintained here. The separate workstation branch remains parked. [Consolidation issue](https://github.com/armenr/sparkwerx-next/issues/3)
 
