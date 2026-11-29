@@ -2,6 +2,14 @@
 
 Start a factory Spark at its terminal after NVIDIA first boot. Once access is established, an operator can use an authenticated interactive terminal from a workstation for the same on-node commands. A separate fleet command can complete a declared join when the workstation is authorized to reach both machines. The role and its verification records belong to each Spark's ordinary Unix account.
 
+### First contact after a wipe
+
+An operator should be able to go from first boot to a verified management login without hunting for a DHCP address, copying a host-key fingerprint to a workstation or setting up a temporary LAN SSH session by hand. If a supported deployment still needs a local-network connection, SparkWerx should guide discovery and verification of the intended machine in one flow. The physical recovery rehearsal used manually pinned LAN SSH so that the workstation operator could drive the Spark's local terminal.
+
+On stock media today, open Terminal **on the Spark**, clone the repo and run the wizard there. Complete local sudo and browser enrollment. For a fleet, verify the resulting assigned DNS name and stable device ID from the workstation, then test the actual Unix login. A replacement can need its previous machine tag and an SSH rule permitting the new Unix account. These are separate from browser sign-in.
+
+Acceptance for a future cold-start trial starts with an operator who has no saved LAN address or SSH session. Record every manual handoff through the first verified fleet login. A prepared USB, first-boot setup on the device and guided discovery are candidates. The implementation remains open. [First-contact and recovery-media work](https://github.com/armenr/sparkwerx-next/issues/10)
+
 ## Operator account
 
 Use `sparkle` as the human administrator on every freshly provisioned node. Give each node a distinct hostname. On NVIDIA’s **Information Sharing Settings** screen, switch off optional analytics, usage sharing and crash reporting before continuing. Verify the choices from the installed system after enrollment and reboot. [NVIDIA first boot](https://docs.nvidia.com/dgx/dgx-spark/first-boot.html#what-to-expect-during-setup) Run the wizard and desktop applications as this ordinary user, and use local `sudo` when a step changes host state. Tailscale SSH uses the operator’s authenticated tailnet identity and the local Unix destination `sparkle@<assigned-DNS-name>`. Each Spark has its own credentials and enrollment.
