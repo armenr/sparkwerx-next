@@ -4,11 +4,14 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
 import tomllib
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from sessions import greeter
 
@@ -30,6 +33,7 @@ class Fixture(greeter.Host):
         self.active_login = {}
         self.console_busy = False
         self.registration_ready = True
+        self.graphics_ready = True
         for item in (greeter.GCREL.parent, greeter.SELECTOR.parent, greeter.PAM[0].parent,
                      greeter.STATE.parent, greeter.LOCK.parent, greeter.NATIVE_SELECTOR.parent):
             self.path(item).mkdir(parents=True, exist_ok=True)
@@ -60,6 +64,9 @@ class Fixture(greeter.Host):
     def boot(self):
         return self.boot_id
 
+    def clock_ticks(self):
+        return 100
+
     def identity(self):
         self.events.append("identity")
 
@@ -68,6 +75,10 @@ class Fixture(greeter.Host):
 
     def settled_registration(self):
         greeter.require(self.registration_ready, "finish or recover native session registration before switching greeters")
+
+    def prove_graphics(self, uid, identifier, kind, start_ticks):
+        greeter.require(self.graphics_ready and start_ticks == 100, "no live compositor for the verified login")
+        return "gnome-shell"
 
     def session(self, identifier):
         self.assert_session(identifier)
@@ -194,19 +205,20 @@ class GreeterTest(unittest.TestCase):
             with self.subTest(key=key):
                 self.host.physical_login()
                 self.host.active_login[key] = wrong
-                self.assertEqual(self.main("confirm", "--session-id", "c5")[0], 1)
+                self.assertEqual(self.main("confirm", "--session-id", "c5", "--desktop-visible")[0], 1)
                 self.assertEqual(self.host.link(greeter.SELECTOR), FACTORY)
         self.assertEqual(self.host.record()["phase"], "trial")
 
     def test_confirmed_alias_and_manual_factory_return(self):
         record = self.trial()
         self.host.physical_login()
-        self.assertEqual(self.main("confirm", "--session-id", "c5")[0], 0)
+        self.assertEqual(self.main("confirm", "--session-id", "c5", "--desktop-visible")[0], 0)
         self.assertEqual(self.host.link(greeter.SELECTOR), greeter.UNIT)
         self.assertEqual(self.host.regular(greeter.NATIVE_SELECTOR), b"/usr/sbin/gdm3\n")
         self.assertEqual(self.host.record()["phase"], "confirmed")
         self.assertEqual(self.host.record()["proof"], {
             "seat": "seat0", "vt": 1, "type": "wayland", "pam": greeter.USER_PAM,
+            "compositor": "gnome-shell", "desktopVisible": True,
         })
         with self.assertRaisesRegex(greeter.GreeterError, "registered session set"):
             greeter.require_registration_idle(self.host)
@@ -232,7 +244,7 @@ class GreeterTest(unittest.TestCase):
         self.host.running = {"gdm.service"}
         self.host.timers.clear()
         self.host.physical_login()
-        self.assertEqual(self.main("confirm", "--session-id", "c5")[0], 1)
+        self.assertEqual(self.main("confirm", "--session-id", "c5", "--desktop-visible")[0], 1)
         self.assertIn("Ubuntu GDM is active and selected following reboot", self.main("status")[1])
         self.assertEqual(self.main("rollback")[0], 0)
         self.assert_restored()
@@ -249,6 +261,72 @@ class GreeterTest(unittest.TestCase):
         selector.symlink_to("lightdm.service")
         self.assertEqual(self.main("rollback")[0], 1)
         self.assertEqual(self.host.link(greeter.SELECTOR), "lightdm.service")
+
+    def test_confirm_needs_operator_attestation_and_a_live_renderer(self):
+        self.trial()
+        self.host.physical_login()
+        with self.assertRaises(SystemExit):
+            self.main("confirm", "--session-id", "c5")
+        self.host.graphics_ready = False
+        status, _, error = self.main("confirm", "--session-id", "c5", "--desktop-visible")
+        self.assertEqual(status, 1)
+        self.assertIn("no live compositor", error)
+        self.assertEqual(self.host.link(greeter.SELECTOR), FACTORY)
+
+    def test_rendering_proof_requires_current_process_socket_and_session(self):
+        with tempfile.TemporaryDirectory(prefix="sv-", dir="/tmp") as directory:
+            host = greeter.Host(Path(directory), os.geteuid())
+            uid = os.geteuid()
+            process = host.path("/proc/121")
+            path = f"/run/user/{uid}/wayland-0"
+            socket_file = host.path(path)
+            socket_file.parent.mkdir(parents=True)
+            (process / "fd").mkdir(parents=True)
+            tcp = host.path("/proc/net/unix")
+            tcp.parent.mkdir()
+            tcp.write_text("Num RefCount Protocol Flags Type St Inode Path\n"
+                           f"0: 00000002 00000000 00010000 0001 01 15 {path}\n")
+            (process / "fd/5").symlink_to("socket:[15]")
+            (process / "exe").symlink_to("/usr/bin/gnome-shell")
+            (process / "status").write_text(f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+            (process / "stat").write_text("121 (gnome-shell) " + "0 " * 19 + "200\n")
+            group = process / "cgroup"
+            group.write_text(f"0::/user.slice/user-{uid}.slice/user@{uid}.service/session.slice/gnome.service\n")
+            lstat = Path.lstat
+
+            def pretend_socket(path):
+                return SimpleNamespace(st_mode=stat.S_IFSOCK, st_uid=uid) if path == socket_file else lstat(path)
+
+            with patch.object(Path, "lstat", pretend_socket):
+                self.assertEqual(host.prove_graphics(uid, "c5", "wayland", 100), "gnome-shell")
+                with self.assertRaisesRegex(greeter.GreeterError, "no live compositor"):
+                    host.prove_graphics(uid, "c5", "wayland", 201)
+                group.write_text(f"0::/user.slice/user-{uid}.slice/session-c7.scope\n")
+                with self.assertRaisesRegex(greeter.GreeterError, "no live compositor"):
+                    host.prove_graphics(uid, "c5", "wayland", 100)
+
+    def test_native_x11_proof_pairs_the_shell_with_its_session_xorg_display(self):
+        uid = self.host.owner
+        shell = self.host.path("/proc/110")
+        server = self.host.path("/proc/112")
+        scope = f"/user.slice/user-{uid}.slice/session-c5.scope"
+        for process, executable in ((shell, "/usr/bin/gnome-shell"), (server, "/usr/lib/xorg/Xorg")):
+            (process / "fd").mkdir(parents=True)
+            (process / "exe").symlink_to(executable)
+            (process / "status").write_text(f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+            (process / "stat").write_text(f"{process.name} (fixture) " + "0 " * 19 + "200\n")
+            (process / "cgroup").write_text(f"0::{scope}\n")
+        (shell / "environ").write_bytes(b"DISPLAY=:0\0")
+        (server / "fd/5").symlink_to("socket:[17]")
+        table = self.host.path("/proc/net/unix")
+        table.parent.mkdir()
+        table.write_text("Num RefCount Protocol Flags Type St Inode Path\n"
+                         "0: 00000002 00000000 00010000 0001 01 17 /tmp/.X11-unix/X0\n")
+        host = greeter.Host(self.host.root, uid)
+        self.assertEqual(host.prove_graphics(uid, "c5", "x11", 100), "gnome-shell")
+        (shell / "environ").write_bytes(b"DISPLAY=:1\0")
+        with self.assertRaisesRegex(greeter.GreeterError, "no live compositor"):
+            host.prove_graphics(uid, "c5", "x11", 100)
 
 
 if __name__ == "__main__":

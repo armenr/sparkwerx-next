@@ -4,6 +4,7 @@
   fetchurl,
   patchelf,
   binutils,
+  callPackage,
   greetd,
   noctaliaGreeter,
 }:
@@ -12,10 +13,11 @@ let
     url = "https://ports.ubuntu.com/ubuntu-ports/pool/universe/g/greetd/greetd_0.9.0-4ubuntu1_arm64.deb";
     hash = "sha256-SyLunWwlnEsQtcG2eW/QtKO3dnq811Jv4UI8dLRe6iY=";
   };
+  wrapped = callPackage ./greeter-graphics.nix { inherit noctaliaGreeter; };
   manifest = builtins.toJSON {
     schema = 1;
     inherit (greetd) version;
-    greeter = "${noctaliaGreeter}/bin/noctalia-greeter-session";
+    greeter = "${wrapped}/bin/noctalia-greeter-session";
     greeterVersion = noctaliaGreeter.version;
   };
 in
@@ -45,7 +47,7 @@ stdenvNoCC.mkDerivation {
     grep -qx 'libpam.so.0' <<< "$needed"
     while read -r item; do
       case "$item" in
-        libc.so.6|libpam.so.0|libgcc_s.so.1|ld-linux-aarch64.so.1|libdl.so.2|libm.so.6|libpthread.so.0|librt.so.1) ;;
+        libc.so.6|libpam.so.0|libpam_misc.so.0|libgcc_s.so.1|ld-linux-aarch64.so.1|libdl.so.2|libm.so.6|libpthread.so.0|librt.so.1) ;;
         *) echo "Unexpected greetd host ABI dependency $item" >&2; exit 1 ;;
       esac
     done <<< "$needed"
@@ -63,7 +65,7 @@ stdenvNoCC.mkDerivation {
     cat > "$out/share/sparkwerx/greeter.json" <<'MANIFEST'
     ${manifest}
     MANIFEST
-    test -x ${noctaliaGreeter}/bin/noctalia-greeter-session
+    test -x ${wrapped}/bin/noctalia-greeter-session
     runHook postInstall
   '';
 

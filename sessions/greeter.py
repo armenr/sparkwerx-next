@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 import zipfile
 
@@ -32,6 +33,7 @@ GDM_EXEC = "/usr/sbin/gdm3"
 GDM_LINK = re.compile(r"(?:/usr)?/lib/systemd/system/(gdm3?\.service)")
 STORE = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+-]+")
 SESSION_ID = re.compile(r"[A-Za-z0-9]{1,24}")
+COMPOSITOR = re.compile(STORE.pattern + r"/bin/(Hyprland|\.Hyprland-wrapped|umbriel|\.umbriel-wrapped)")
 USER = "sparkwerx-greeter"
 USER_PAM = "sparkwerx-greetd"
 GREETER_PAM = "sparkwerx-greetd-greeter"
@@ -176,6 +178,9 @@ class Host:
     def boot(self):
         return uuid.UUID(self.path("/proc/sys/kernel/random/boot_id").read_text().strip()).hex
 
+    def clock_ticks(self):
+        return int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
+
     def platform(self):
         require(sys.platform == "linux" and platform.machine() == "aarch64",
                 "run this operation locally on ARM64 Ubuntu 24.04")
@@ -217,6 +222,7 @@ class Host:
         require(isinstance(record, dict) and record.get("schema") == 1
                 and record.get("phase") in ("trial", "confirmed", "rollback")
                 and hex_id(record.get("id"), 32) and hex_id(record.get("boot"), 32)
+                and type(record.get("startTicks")) is int and record["startTicks"] >= 0
                 and isinstance(record.get("factory"), str) and GDM_LINK.fullmatch(record["factory"])
                 and isinstance(record.get("bundle"), str) and STORE.fullmatch(record["bundle"]),
                 "unrecognized greeter transaction")
@@ -227,7 +233,9 @@ class Host:
         if record["phase"] == "confirmed":
             proof = record.get("proof")
             require(isinstance(proof, dict) and proof.get("seat") == "seat0" and proof.get("vt") == 1
-                    and proof.get("type") in ("wayland", "x11") and proof.get("pam") == USER_PAM,
+                    and proof.get("type") in ("wayland", "x11") and proof.get("pam") == USER_PAM
+                    and proof.get("compositor") in ("gnome-shell", "Hyprland", "umbriel")
+                    and proof.get("desktopVisible") is True,
                     "the confirmed greeter is missing its physical login proof")
         return record
 
@@ -277,7 +285,7 @@ class Host:
         return self.property_values("show-session", identifier, "User", "Name", "Seat", "Remote", "Class",
                                     "VTNr", "Active", "Type", "Service", "Scope", "Desktop")
 
-    def prove_login(self, identifier):
+    def prove_login(self, identifier, start_ticks):
         props = self.session(identifier)
         expected = {"Seat": "seat0", "Class": "user", "Remote": "no", "VTNr": "1", "Active": "yes",
                     "Service": USER_PAM, "Scope": f"session-{identifier}.scope"}
@@ -287,7 +295,72 @@ class Host:
                 "log in through the trial greeter in the active local seat0 desktop before confirming")
         require(props.get("Type") in ("wayland", "x11"),
                 "logind did not verify a graphical authenticated desktop session")
-        return {"seat": "seat0", "vt": 1, "type": props["Type"], "pam": USER_PAM}
+        compositor = self.prove_graphics(int(props["User"]), identifier, props["Type"], start_ticks)
+        return {"seat": "seat0", "vt": 1, "type": props["Type"], "pam": USER_PAM,
+                "compositor": compositor}
+
+    def prove_graphics(self, uid, identifier, kind, start_ticks):
+        base = f"/user.slice/user-{uid}.slice"
+        direct = f"{base}/session-{identifier}.scope"
+        gnome = f"{base}/user@{uid}.service/session.slice/"
+        listeners = self.listeners()
+        shells = []
+        servers = []
+        for process in self.path("/proc").iterdir():
+            if not process.name.isdigit():
+                continue
+            try:
+                executable = os.readlink(process / "exe")
+                identity = re.search(r"^Uid:\s+(\d+)\s+(\d+)", (process / "status").read_text(), re.M)
+                groups = [line.split(":", 2)[-1] for line in (process / "cgroup").read_text().splitlines()]
+                started = int((process / "stat").read_text().rsplit(")", 1)[1].split()[19])
+                if not identity or started < start_ticks:
+                    continue
+                member = any(path == direct or path.startswith(direct + "/") for path in groups)
+                compositor = COMPOSITOR.fullmatch(executable)
+                native_shell = executable == "/usr/bin/gnome-shell"
+                if executable in ("/usr/lib/xorg/Xorg", "/usr/bin/Xorg") and member and int(identity[2]) in (0, uid):
+                    if kind == "x11":
+                        servers.extend(self.process_sockets(process, listeners))
+                elif int(identity[1]) == int(identity[2]) == uid and (native_shell or compositor):
+                    if not (member or (native_shell and any(path.startswith(gnome) for path in groups))):
+                        continue
+                    if kind == "wayland":
+                        for path in self.process_sockets(process, listeners):
+                            if re.fullmatch(rf"/run/user/{uid}/wayland-\d+", path):
+                                info = self.path(path).lstat()
+                                if stat.S_ISSOCK(info.st_mode) and info.st_uid == uid:
+                                    return "gnome-shell" if native_shell else compositor[1].lstrip(".").removesuffix("-wrapped")
+                    elif native_shell:
+                        environ = (process / "environ").read_bytes().split(b"\0")
+                        for variable in environ:
+                            matched = re.fullmatch(rb"DISPLAY=:(\d+)(?:\.\d+)?", variable)
+                            if matched:
+                                shells.append("/tmp/.X11-unix/X" + matched[1].decode())
+            except (OSError, ValueError, IndexError):
+                continue
+        if kind == "x11" and set(shells).intersection(servers):
+            return "gnome-shell"
+        raise GreeterError("no live compositor and display socket were verified for this new authenticated desktop")
+
+    def listeners(self):
+        result = {}
+        for line in self.path("/proc/net/unix").read_text().splitlines()[1:]:
+            fields = line.split(maxsplit=7)
+            if len(fields) == 8 and fields[3:6] == ["00010000", "0001", "01"]:
+                result[f"socket:[{fields[6]}]"] = fields[7]
+        return result
+
+    def process_sockets(self, process, listeners):
+        paths = []
+        for entry in (process / "fd").iterdir():
+            try:
+                socket = listeners.get(os.readlink(entry))
+            except FileNotFoundError:
+                continue
+            if socket:
+                paths.append(socket)
+        return paths
 
     def desktops(self):
         for name in SUPPORTED:
@@ -395,7 +468,8 @@ class Host:
         if not timer_worker:
             self.systemctl("stop", stem + ".service", check=False)
 
-    def apply(self, bundle):
+    def apply(self, bundle, *, console_ready):
+        require(console_ready is True, "an independent root-capable console is required")
         require(self.record() is None, "an existing greeter transaction requires status or rollback")
         factory, gdm = self.vendor()
         self.idle()
@@ -410,7 +484,7 @@ class Host:
         files[CONFIG], files[UNIT_PATH] = generate(bundle, greeter, gdm)
         files[WORKER] = worker_payload()
         record = {"schema": 1, "id": secrets.token_hex(16), "phase": "trial", "boot": self.boot(),
-                  "factory": factory, "bundle": bundle,
+                  "factory": factory, "bundle": bundle, "startTicks": self.clock_ticks(),
                   "files": {str(path): digest(content) for path, content in files.items()}}
         self.save(record)
         try:
@@ -429,7 +503,8 @@ class Host:
             self.restore(record)
             raise
 
-    def confirm(self, identifier):
+    def confirm(self, identifier, *, desktop_visible):
+        require(desktop_visible is True, "confirm that the selected desktop is visible on the physical monitor")
         record = self.record()
         require(record and record["phase"] == "trial" and self.boot() == record["boot"],
                 "a trial from the current boot is required before confirmation")
@@ -439,7 +514,7 @@ class Host:
         require(all(self.regular(path) is not None for path in MANAGED) and self.link(GCREL) == record["bundle"],
                 "the greeter trial assets are incomplete")
         self.runtime(record)
-        proof = self.prove_login(identifier)
+        proof = dict(self.prove_login(identifier, record["startTicks"]), desktopVisible=True)
         require(self.timer_waiting(record), "the trial timer elapsed during verification")
         # Record the accepted physical proof before publishing the boot alias.
         # A power cut before either write still boots GDM or a proven greeter.
@@ -485,7 +560,9 @@ class Host:
         self.surfaces(record)
         if record["phase"] == "confirmed" and self.link(SELECTOR) == UNIT:
             self.runtime(record)
-            print(f"Noctalia Greeter is active and selected for boot after a verified seat0 VT1 {record['proof']['type']} login.")
+            proof = record["proof"]
+            print(f"Noctalia Greeter is active and selected for boot after a verified seat0 VT1 {proof['type']} login."
+                  f" The operator confirmed the visible {proof['compositor']} desktop.")
         elif (record["phase"] == "trial" and self.boot() == record["boot"] and self.timer_waiting(record)):
             self.runtime(record)
             print("Noctalia Greeter trial active. Ubuntu GDM remains selected for reboot.")
@@ -523,8 +600,10 @@ def main(argv=None, host=None):
         apply = actions.add_parser("apply", help="start a guarded trial on the physical console")
         apply.add_argument("--bundle", required=True)
         apply.add_argument("--console-ready", action="store_true", required=True)
-        actions.add_parser("confirm", help="retain boot selection after an authenticated physical login").add_argument(
-            "--session-id", required=True)
+        confirm = actions.add_parser("confirm", help="retain boot selection after an authenticated physical login")
+        confirm.add_argument("--session-id", required=True)
+        confirm.add_argument("--desktop-visible", action="store_true", required=True,
+                             help="confirm that the selected desktop is visible on the physical display")
         actions.add_parser("rollback", help="restore and verify vendor Ubuntu GDM")
         options = parser.parse_args(args)
         host.platform()
@@ -543,10 +622,10 @@ def main(argv=None, host=None):
             require(os.geteuid() == host.owner, "the greeter change requires root on Ubuntu")
             with host_lock(host.path(LOCK)):
                 if options.action == "apply":
-                    host.apply(options.bundle)
-                    print("Trial active. Sign in at the physical console, then confirm with its logind session ID.")
+                    host.apply(options.bundle, console_ready=options.console_ready)
+                    print("Trial active. Sign in at the physical console, then confirm the visible desktop with its logind session ID.")
                 elif options.action == "confirm":
-                    host.confirm(options.session_id)
+                    host.confirm(options.session_id, desktop_visible=options.desktop_visible)
                     print("Authenticated physical login verified. Noctalia Greeter is selected for boot.")
                 else:
                     record = host.record()
