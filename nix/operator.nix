@@ -10,6 +10,8 @@ stdenvNoCC.mkDerivation {
       ../flake.lock
       (lib.fileset.fileFilter (file: file.hasExt "py") ../lib)
       (lib.fileset.fileFilter (file: file.hasExt "py") ../sessions)
+      (lib.fileset.fileFilter (file: file.hasExt "py") ../system)
+      (lib.fileset.fileFilter (file: file.hasExt "py") ../firmware)
       (lib.fileset.fileFilter (file: file.hasExt "json") ../nix)
       (lib.fileset.fileFilter (file: file.hasExt "py") ./userland)
     ];
@@ -20,7 +22,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p "$out/bin" "$out/share/sparkwerx"
-    cp -R sparkwerx flake.lock bootstrap lib nix sessions "$out/share/sparkwerx/"
+    cp -R sparkwerx flake.lock bootstrap firmware lib nix sessions system "$out/share/sparkwerx/"
     ln -s ${releaseSource} "$out/share/sparkwerx/release-source"
     patchShebangs "$out/share/sparkwerx/sparkwerx"
     ln -s "$out/share/sparkwerx/sparkwerx" "$out/bin/sparkwerx"

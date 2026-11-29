@@ -4,8 +4,9 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
   inputs.home-manager.url = "github:nix-community/home-manager/5f5abf5eb8de62d954232f3797b5bf4505656b91";
   inputs.home-manager.inputs.nixpkgs.follows = "nixpkgs";
+  inputs.system-manager.url = "github:numtide/system-manager/release-26.05";
 
-  outputs = { self, nixpkgs, home-manager, ... }:
+  outputs = { self, nixpkgs, home-manager, system-manager, ... }:
     let
       inherit (nixpkgs) lib;
       release = builtins.fromJSON (builtins.readFile ./nix/release.json);
@@ -46,6 +47,7 @@
     assert release.schemaVersion == 1;
     {
       lib = { inherit mkUserEnvironment; };
+      systemConfigs.canary = import ./nix/system { inherit system-manager; system = "aarch64-linux"; };
       devShells = eachSystem (system: {
         default = nixpkgs.legacyPackages.${system}.callPackage ./nix/devtools.nix { };
       });
@@ -60,6 +62,7 @@
         desktop-policy = desktops.chatgpt.policyManager;
         local-sessions = localSessions;
         session-greeter = localSessions.greeterBundle;
+        firmware = userPackages.callPackage ./nix/firmware { operator = operatorFor "aarch64-linux"; };
         user-environment = (mkUserEnvironment { }).package;
       });
 

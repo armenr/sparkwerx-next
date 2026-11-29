@@ -45,6 +45,12 @@ def add_onboard(commands):
 
 
 def main():
+    if sys.argv[1:2] == ["firmware"]:
+        from firmware.cli import main as firmware
+        return firmware(sys.argv[2:])
+    if sys.argv[1:2] == ["system"]:
+        from system.generations import main as system
+        return system(sys.argv[2:])
     if sys.argv[1:2] == ["sessions"]:
         from sessions.cli import main as sessions
         return sessions(sys.argv[2:])
@@ -61,6 +67,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("management", help="inspect or enable Tailscale on this Spark")
     commands.add_parser("sessions", help="inspect and register native graphical logins")
+    commands.add_parser("system", help="inspect or trial an optional System Manager generation")
+    commands.add_parser("firmware", help="check factory firmware and manage scheduled maintenance")
     commands.add_parser("userland", help="manage the local Nix runtime and user environment")
     commands.add_parser("audit", help="compare release pins with upstream or show the offline inventory")
     add_onboard(commands)
