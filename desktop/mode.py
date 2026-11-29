@@ -174,7 +174,6 @@ class Host:
         require(os.geteuid() == self.owner, "this operation requires root on the Spark")
         with host_lock(self.root / "run/sparkwerx-desktop.lock", blocking=blocking):
             self.trusted_directory(self.state.parent)
-            self.trusted_directory(self.state, create=True)
             self.trusted_directory(self.units)
             yield
 
@@ -371,6 +370,7 @@ ExecStart={PYTHON} -I -B {self.worker} _rollback {record['id']}
             record = {"version": 1, "id": uuid.uuid4().hex, "phase": "armed", "mode": None,
                       "origin": origin, "destination": destination, "factory_default": factory_default,
                       "boot": self.boot(), "base": base, "worker": digest(worker)}
+            self.trusted_directory(self.state, create=True)
             self.save(record)
             self.arm(record, worker)
             self.command("/usr/bin/systemd-run", "--no-block", "--collect", f"--unit={APPLY_PREFIX}{record['id']}",
@@ -559,10 +559,10 @@ def preview(host, destination):
             raise ModeError("resolve the pending transition before planning another change")
         if record["phase"] == "ready":
             host.verify_transaction(record, record["destination"], same_boot=True)
-            print(f"Verified current mode and boot target: {record['destination']}.")
+            print(f"Verified {record['destination']} mode and its boot target.")
         return
     mode, _, _ = host.mode(record)
-    print(f"Verified current mode and boot target: {mode}.")
+    print(f"Verified {mode} mode and its boot target.")
     if destination == mode:
         print("No change required.")
     elif destination == HEADLESS:
@@ -606,7 +606,7 @@ def main(argv=None, host=None):
         else:
             print("The original mode was still active and the incomplete guard was removed.")
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        print(f"Desktop mode: {error}", file=sys.stderr)
+        print(f"Desktop mode failed. {error}", file=sys.stderr)
         return 1
     return 0
 

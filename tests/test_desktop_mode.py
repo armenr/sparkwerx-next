@@ -120,7 +120,7 @@ class DesktopModeTest(unittest.TestCase):
     def test_plan_is_read_only_and_unknown_is_refused(self):
         status, output, _ = self.main("plan", "headless")
         self.assertEqual(status, 0)
-        self.assertIn("Verified current mode and boot target: factory", output)
+        self.assertIn("Verified factory mode and its boot target", output)
         self.assertIn("stop GDM and the Dashboard GUI", output)
         self.assertFalse(self.host.state.exists())
         self.assertFalse(any(call[1] in ("start", "stop", "daemon-reload") for call in self.host.calls))
@@ -208,6 +208,7 @@ class DesktopModeTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("unsupported factory default.target link", errors)
         self.assertEqual(self.host.link(self.host.default), "custom.target")
+        self.assertFalse(self.host.state.exists())
         self.host.default.unlink()
         foreign = self.host.units / mode.ROLLBACK
         foreign.write_text("foreign file")
