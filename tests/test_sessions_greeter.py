@@ -35,6 +35,7 @@ class Fixture(greeter.Host):
         self.registration_ready = True
         self.graphics_ready = True
         self.login_during_preparation = False
+        self.gdm_xorg = False
         for item in (greeter.GCREL.parent, greeter.SELECTOR.parent, greeter.PAM[0].parent,
                      greeter.STATE.parent, greeter.LOCK.parent, greeter.NATIVE_SELECTOR.parent):
             self.path(item).mkdir(parents=True, exist_ok=True)
@@ -44,9 +45,17 @@ class Fixture(greeter.Host):
         stock = self.path("/usr/share/wayland-sessions/ubuntu.desktop")
         stock.parent.mkdir(parents=True)
         stock.write_text("[Desktop Entry]\nName=Ubuntu\nType=Application\nExec=/usr/bin/gnome-session --session=ubuntu\n")
+        stock_xorg = self.path(greeter.UBUNTU_XORG)
+        stock_xorg.parent.mkdir(parents=True)
+        stock_xorg.write_text("[Desktop Entry]\nName=Ubuntu on Xorg\nType=Application\n"
+                              "Exec=env GNOME_SHELL_SESSION_MODE=ubuntu /usr/bin/gnome-session --session=ubuntu\n")
+        for tool in (*greeter.XORG_TOOLS, "/usr/bin/gnome-session", "/usr/bin/gnome-shell"):
+            binary = self.path(tool)
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            binary.touch(mode=0o755)
         store = self.path(BUNDLE)
         store.mkdir(parents=True)
-        for name in greeter.SUPPORTED[1:]:
+        for name in greeter.SUPPORTED:
             target = store / name
             target.write_text("[Desktop Entry]\nName=SparkWerx desktop\nType=Application\nExec=/nix/store/session/bin/start\n")
             stock.with_name(name).symlink_to(target)
@@ -54,7 +63,14 @@ class Fixture(greeter.Host):
         (package_dir / "pam").mkdir(parents=True)
         for name in ("user", "greeter"):
             (package_dir / "pam" / name).write_bytes(PAM_BYTES)
-        (package_dir / "greeter.json").write_text(f'{{"schema":1,"greeter":"{GUI}"}}')
+        scope = f"{BUNDLE}/share/sparkwerx/pam/session-env.conf"
+        search = f"{BUNDLE}/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        (package_dir / "pam/session-env.conf").write_text(f"PATH DEFAULT={search} OVERRIDE={search}\n")
+        (package_dir / "pam/user").write_bytes(PAM_BYTES + f"\nsession required pam_env.so conffile={scope} readenv=0\n".encode())
+        (package_dir / "greeter.json").write_text(f'{{"schema":1,"greeter":"{GUI}","nativeXorg":"/usr/bin/X"}}')
+        bridge = store / "bin/noctalia-greeter-xsession"
+        bridge.parent.mkdir()
+        bridge.touch(mode=0o755)
         executable = self.path(GUI)
         executable.parent.mkdir(parents=True)
         executable.touch(mode=0o755)
@@ -81,6 +97,9 @@ class Fixture(greeter.Host):
 
     def settled_registration(self):
         greeter.require(self.registration_ready, "finish or recover native session registration before switching greeters")
+
+    def gdm_requires_xorg(self):
+        return self.gdm_xorg
 
     def prove_graphics(self, uid, identifier, kind, start_ticks):
         greeter.require(self.graphics_ready and start_ticks == 100, "no live compositor for the verified login")
@@ -183,6 +202,47 @@ class GreeterTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("registration", error)
         self.assertFalse(self.host.path(greeter.STATE).exists())
+
+    def test_xorg_factory_policy_needs_native_tools_and_a_named_entry(self):
+        self.host.gdm_xorg = True
+        self.assertEqual(self.main("plan", "--bundle", BUNDLE)[0], 0)
+        self.host.path("/usr/bin/startx").unlink()
+        status, message, _ = self.main("plan", "--bundle", BUNDLE)
+        self.assertEqual(status, 1)
+        self.assertIn("missing native Xorg session tools (/usr/bin/startx)", message)
+        self.assertIn("Rollback restores GDM's own session menu", message)
+        self.assertEqual(self.main("apply", "--bundle", BUNDLE, "--console-ready")[0], 1)
+        self.assert_restored()
+
+    def test_an_installed_wayland_title_cannot_shadow_ubuntu_on_xorg(self):
+        other = self.host.path("/usr/local/share/wayland-sessions/other.desktop")
+        other.parent.mkdir(parents=True)
+        other.write_text("[Desktop Entry]\nName=ubuntu on xorg\nExec=/usr/bin/something\n")
+        self.assertIn("conflicts with another installed entry", self.host.xorg_finding())
+        with other.open("a") as stream:
+            stream.write("Hidden=true\n")
+        self.assertIsNone(self.host.xorg_finding())
+
+    def test_disabled_wayland_requires_a_fresh_visible_gnome_xorg_login(self):
+        self.host.gdm_xorg = True
+        self.assertTrue(self.trial()["requireXorg"])
+        self.host.physical_login()
+        self.host.gdm_xorg = False  # The factory runtime file can vanish while stopped.
+        confirmation = ("confirm", "--session-id", "c5", "--desktop-visible")
+        status, _, error = self.main(*confirmation)
+        self.assertEqual(status, 1)
+        self.assertIn("visible Ubuntu on Xorg login", error)
+        self.assertEqual(self.host.link(greeter.SELECTOR), FACTORY)
+        self.host.active_login["Type"] = "x11"
+        self.assertEqual(self.main(*confirmation)[0], 0)
+        self.assertEqual(self.host.record()["proof"]["type"], "x11")
+
+    def test_selected_bundle_must_scope_the_xsession_helper_to_native_pam(self):
+        self.host.path(BUNDLE + "/share/sparkwerx/pam/session-env.conf").write_text("PATH DEFAULT=/usr/bin\n")
+        status, _, error = self.main("apply", "--bundle", BUNDLE, "--console-ready")
+        self.assertEqual(status, 1)
+        self.assertIn("cannot resolve the packaged X11 helper", error)
+        self.assert_restored()
 
     def test_accepts_and_restores_nobles_actual_gdm3_alias(self):
         fragment = self.host.path(FACTORY)
