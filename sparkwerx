@@ -348,11 +348,15 @@ def add_onboard(commands):
 
 
 def main():
+    if sys.argv[1:2] == ["management"]:
+        from lib.management_local import main as manage_access
+        return manage_access(sys.argv[2:])
     if sys.argv[1:2] == ["userland"]:
         from nix.userland.manage import main as manage_user
         return manage_user(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("management", help="inspect or enable Tailscale on this Spark")
     commands.add_parser("userland", help="manage the local Nix runtime and user environment")
     add_onboard(commands)
     cluster = commands.add_parser("cluster", help="alias for the onboarding workflow")
