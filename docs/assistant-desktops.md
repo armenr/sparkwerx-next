@@ -18,7 +18,9 @@ nix build --no-link --print-out-paths --impure --expr '
 ' chatgpt claude-desktop
 ```
 
-A Home Manager role can add either derivation to `home.packages`. Enable `xdg.mime.enable` to generate both caches once in the merged profile. Log back into the existing graphical session if it has not picked up the profile's `share` directory in `XDG_DATA_DIRS`. Start **ChatGPT** or **Claude** from Activities. Their command names are `chatgpt` and `claude-desktop`. Updates and rollbacks follow the Nix profile generation. The packages install desktop registrations in their outputs. They preserve explicit browser preferences and let GNOME dispatch the vendors' declared URI and file types. Claude supplies its MIME definitions, desktop actions and GNOME search provider. The latter uses the session's `/usr/bin/gjs`.
+Run `./sparkwerx userland apply` as the ordinary account. It installs both desktop entries and registers their callback schemes in that account's applications directory. The ChatGPT account launcher handles `codex:` and leaves ordinary HTTP and HTTPS links with the user's browser. Claude handles `claude:`. Start either application from Activities. The shell commands are `chatgpt` and `claude-desktop`. [Account installation and rollback](user-environment.md)
+
+A custom Home Manager configuration that installs the raw vendor packages also needs desktop discovery and MIME registration in its graphical session. Claude supplies MIME definitions, desktop actions and a GNOME search provider that uses the session's `/usr/bin/gjs`.
 
 ### Review the Electron sandbox attachment
 
@@ -48,13 +50,17 @@ Keep the previous release's helper available while rolling back its profile. Clo
 ### Graphical acceptance
 
 - In the normal user's GNOME session, open each app, complete its vendor login, close it and reopen it. Confirm the app's account, window grouping and clipboard. Keep login tokens and callback URLs private.
-- Check the profile's desktop entries and the session's association for `x-scheme-handler/codex` and `x-scheme-handler/claude` with `gio mime`. Exercise the real sign-in callbacks. Preserve the user's chosen browser for ordinary web links.
+- Run `gio mime x-scheme-handler/codex` and `gio mime x-scheme-handler/claude` **in the graphical login**. Look for `chatgpt.desktop` and `com.anthropic.Claude.desktop` among the registered handlers. Also check `gio mime x-scheme-handler/https` for the user's browser. Exercise each real sign-in callback from that browser. An explicit choice of a different handler takes precedence.
 - ChatGPT uses XWayland by default when available in a Wayland session. OpenAI labels native Wayland experimental. Claude Quick Entry on native Wayland depends on the compositor's GlobalShortcuts portal. The package launchers supply no unconditional display-backend or sandbox flags. [OpenAI Wayland support](https://learn.chatgpt.com/docs/linux/linux-app#wayland-support) · [Claude Linux limitations](https://support.claude.com/en/articles/10065433-install-claude-desktop)
 - Confirm graphics acceleration, keyring access and portal-mediated file access on the physical Spark. Claude Cowork has additional KVM access, QEMU, firmware, virtiofsd, storage and memory requirements. Verify those separately when needed. [Anthropic installation requirements](https://support.claude.com/en/articles/10065433-install-claude-desktop)
 
 ### Disposable ARM64 verification
 
-Both Nix outputs built under an unprivileged builder account. Their main executables and `resources/app.asar` matched the signed-index Debian archives byte for byte. An offline Ubuntu 24.04.5 ARM64 VM with kernel `6.8.0-151-generic`, AppArmor 4 and systemd launched the installed desktop entries from an ordinary user's X11 session on a virtual display. The Ubuntu loader resolved GTK 3. GLib resolved the `claude` and `codex` URI schemes and Claude's MCP bundle type from a merged profile cache.
+An ordinary Ubuntu 24.04 account exercised the public `userland plan`, `apply` and repeat-plan sequence with the shipped Home Manager defaults. Before the registration fix, `xdg-mime query default` named both launchers while `gio open` rejected both schemes. With the corrected generation, `gio open codex://` and `gio open claude://` each reopened the intended native application from a closed state. Both renderers ran under the account with nested PID namespaces, `NoNewPrivs=1` and seccomp filter mode 2. The user's browser preferences stayed byte-identical.
+
+Clicking ChatGPT's sign-in control opened the fixture's chosen HTTPS browser at OpenAI's authorization endpoint. Claude opened its offline connection screen. Completing either vendor login, returning an authorized callback and reopening a signed-in session require the operator's account. The guest used X11 with a virtual display.
+
+Both Nix outputs built under an unprivileged builder account. Their main executables and `resources/app.asar` matched the signed-index Debian archives byte for byte. On Ubuntu 24.04.5 ARM64 with kernel `6.8.0-151-generic`, AppArmor 4 and systemd, the Ubuntu loader resolved GTK 3. A separate merged-profile test also resolved Claude's MCP bundle type.
 
 With Ubuntu's namespace restriction enabled and the attachments absent, Chromium refused both launches. Applying the profiles opened visible ChatGPT and Claude windows. Observed renderers had nested PID namespaces, `NoNewPrivs=1` and seccomp filter mode 2. After a guest reboot, the stock AppArmor service loaded both profiles and both windows reopened. Rolling back ChatGPT retained Claude's attachment. Rolling back the remaining attachment restored both launch refusals. The global restriction stayed enabled and Ubuntu's existing user-namespace profile retained its digest. This test used no vendor login or DGX hardware. Factory GNOME, XWayland, the NVIDIA graphics path and authenticated workflows still need the physical checks above.
 

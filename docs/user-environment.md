@@ -26,7 +26,7 @@ Continue as the **ordinary account** that will use the applications. The CLI fin
 ./sparkwerx userland status --json
 ```
 
-The second plan should report `No changes.` On the first login, the shell may need to be reopened to use the installed CLI names directly. ChatGPT and Claude own their own sign-in and application state. The account profile carries their desktop entries. Their sandbox and launch requirements on the factory OS are part of desktop qualification.
+The second plan should report `No changes.` On the first login, the shell may need to be reopened to use the installed CLI names directly. The account transaction registers the two launchers and their callback schemes. If the assistant registrations are missing from the generated desktop cache, rerun plan and apply to repair them. The applications own their sign-in state. [Desktop sandbox, browser handoff and graphical checks](assistant-desktops.md#graphical-acceptance)
 
 ## First-run wizard planning
 
