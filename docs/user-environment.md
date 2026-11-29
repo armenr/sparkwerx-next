@@ -28,6 +28,14 @@ Continue as the **ordinary account** that will use the applications. The CLI fin
 
 The second plan should report `No changes.` On the first login, the shell may need to be reopened to use the installed CLI names directly. ChatGPT and Claude own their own sign-in and application state. The account profile carries their desktop entries. Their sandbox and launch requirements on the factory OS are part of desktop qualification.
 
+## First-run wizard planning
+
+The setup wizard's common account plan is an offline observation. It prints the Nix runtime action and the account action. A current result verifies the running Nix daemon, selected Home Manager generation, user package membership, expected command paths, managed launcher links and the accepted release. A changed checkout, older verification receipt or missing managed link calls for applying the release again. A conflicting user edit or an interrupted activation is reported for recovery.
+
+The wizard can establish Nix first, complete management enrollment, and then apply the account environment. Only a required Nix install or upgrade invokes local terminal sudo. Realization and package downloads start during account apply. Reapplying an already verified current installation skips both sudo and the build. Building the same generation under an updated release refreshes its receipt while preserving the preceding rollback point.
+
+The release fingerprint includes the account and the release source. An immutable packaged source uses its Nix store identity. A Git checkout includes its revision and tracked working-tree content. An extracted source release is checked from its files. Switching delivery forms may require one verification even when the resulting generation is identical.
+
 ## User rollback and recovery
 
 ```sh

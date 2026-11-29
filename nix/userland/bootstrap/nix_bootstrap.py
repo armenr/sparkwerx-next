@@ -526,11 +526,15 @@ def rollback_upgrade(release, state):
     print(f'Restored Nix {state["previous_version"]} in the prior default profile generation.')
 
 
-def operate(args, release):
+def require_platform():
     check(platform.system() == "Linux" and platform.machine() in {"aarch64", "arm64"},
           "Nix bootstrap targets ARM64 Linux")
     check(run("systemctl", "is-system-running", allowed=(0, 1)) in {"running", "degraded"},
           "systemd is unavailable")
+
+
+def operate(args, release):
+    require_platform()
     if args.command == "plan":
         if os.geteuid() == 0:
             current_state = journal() or {"phase": "none"}

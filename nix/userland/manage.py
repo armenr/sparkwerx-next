@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import tempfile
 import uuid
 
 NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
+BASELINE_COMMANDS = ("ncdu", "lazydocker", "devbox", "codex", "claude", "chatgpt", "claude-desktop")
 
 
 def output(*args):
@@ -153,16 +155,33 @@ class Account:
             "previousDefault": str(self.default.resolve()) if self.default.exists() else None,
         }
 
-    def verify(self, receipt):
+    def differences(self, receipt):
+        differences = []
         generation = receipt["candidate"]
         if link(self.current) != generation or str(self.selector.resolve()) != generation:
             raise ValueError("Home Manager's active generation differs from the built candidate.")
         for name, expected in receipt["files"].items():
+            if expected["candidate"] is not None and not Path(expected["candidate"]).exists():
+                raise ValueError(f"The built generation is missing its source for {name}.")
             if link(self.managed_file(name)) != expected["candidate"]:
-                raise ValueError(f"Home Manager file verification failed: {name}")
-        path = (Path(generation) / "home-path").resolve()
+                differences.append(f"restore managed file {name}")
+        path = (Path(generation) / "home-path").resolve(strict=True)
         if str(path) not in package_paths(self.default):
-            raise ValueError("Home Manager's package environment is absent from the user profile.")
+            differences.append("restore the Home Manager package environment")
+        elif receipt.get("selection") == "baseline":
+            for name in BASELINE_COMMANDS:
+                intended = path / "bin" / name
+                actual = self.default / "bin" / name
+                if not intended.is_file() or not os.access(intended, os.X_OK):
+                    raise ValueError(f"The built user environment is missing its executable {name}.")
+                if not actual.is_file() or not actual.samefile(intended):
+                    raise ValueError(f"The active Nix profile has an unexpected executable for {name}.")
+        return differences
+
+    def verify(self, receipt):
+        differences = self.differences(receipt)
+        if differences:
+            raise ValueError("User profile verification failed: " + ", ".join(differences))
 
     def restore(self, receipt):
         candidate = receipt["candidate"]
@@ -191,7 +210,7 @@ class Account:
         replace_link(self.default, receipt["default"])
         replace_link(self.selector, receipt["selector"])
         replace_link(self.current, previous)
-        if previous:
+        if previous and previous != candidate:
             subprocess.run([str(Path(previous) / "activate")], check=True)
         print("Restored the previous user environment.")
 
@@ -225,12 +244,12 @@ class Account:
         transaction = uuid.uuid4().hex
         receipt["transaction"] = transaction
         unit = self.arm_recovery(transaction)
-        if self.retained.exists():
-            last = json.loads(self.retained.read_text())
-            if last["candidate"] == receipt["previous"]:
-                archived = self.state / f"activation-{uuid.uuid4().hex}.json"
-                write_receipt(archived, last)
-                receipt["previousReceipt"] = archived.name
+        last = json.loads(self.retained.read_text()) if self.retained.exists() else None
+        repair = last is not None and receipt["previous"] == last["candidate"] == receipt["candidate"]
+        if last is not None and not repair and last["candidate"] == receipt["previous"]:
+            archived = self.state / f"activation-{uuid.uuid4().hex}.json"
+            write_receipt(archived, last)
+            receipt["previousReceipt"] = archived.name
         write_receipt(self.pending, receipt)
         try:
             subprocess.run([str(Path(receipt["candidate"]) / "activate")], check=True)
@@ -239,7 +258,15 @@ class Account:
             self.restore(receipt)
             self.pending.unlink()
             raise
-        os.replace(self.pending, self.retained)
+        if repair:
+            # Preserve the prior switch as the user's rollback point after repair.
+            last["selection"] = receipt["selection"]
+            if "releaseFingerprint" in receipt:
+                last["releaseFingerprint"] = receipt["releaseFingerprint"]
+            write_receipt(self.retained, last)
+            self.pending.unlink()
+        else:
+            os.replace(self.pending, self.retained)
         if unit:
             subprocess.run(["systemctl", "--user", "stop", unit + ".timer"], check=False)
 
@@ -262,7 +289,11 @@ def package_paths(profile):
     if (profile / "manifest.json").is_file():
         manifest = json.loads((profile / "manifest.json").read_text())
         return {path for element in manifest["elements"].values() for path in element["storePaths"]}
-    lines = output("nix-env", "--profile", str(profile), "--query", "--out-path").splitlines()
+    # The wizard may inspect a profile before shell initialization and must
+    # not modify the invoking process's PATH to do so.
+    installed = Path("/nix/var/nix/profiles/default/bin/nix-env")
+    nix_env = str(installed) if installed.is_file() else "nix-env"
+    lines = output(nix_env, "--profile", str(profile), "--query", "--out-path").splitlines()
     return {line.split()[-1] for line in lines}
 
 
@@ -307,6 +338,53 @@ def release_ref(source):
     return "path:" + str(source)
 
 
+def release_fingerprint(account):
+    """Identify the local release used by the default builder without invoking Nix."""
+    source = release_source()
+    digest = hashlib.sha256()
+    digest.update(json.dumps([account.username, str(account.home)]).encode())
+    if source.parent == Path("/nix/store"):
+        digest.update(b"store:" + os.fsencode(source.name))
+        return digest.hexdigest()
+
+    if (source / ".git").exists():
+        # git+file flakes see tracked working-tree content and the revision.
+        # Reading the index avoids walking an operator's untracked/private files.
+        git = ["git", "-c", "core.fsmonitor=false", "-C", str(source)]
+        digest.update(subprocess.check_output([*git, "rev-parse", "HEAD"]))
+        entries = subprocess.check_output([*git, "ls-files", "-z"]).split(b"\0")
+        names = sorted({os.fsdecode(entry) for entry in entries if entry})
+    else:
+        names = []
+        for directory, dirs, files in os.walk(source):
+            for name in list(dirs):
+                path = Path(directory, name)
+                if name in (".git", "__pycache__"):
+                    dirs.remove(name)
+                elif path.is_symlink():
+                    dirs.remove(name)
+                    files.append(name)
+            names.extend(str(Path(directory, name).relative_to(source)) for name in files
+                         if not name.endswith(".pyc"))
+        names.sort()
+
+    for name in names:
+        path = source / name
+        if path.is_symlink():
+            metadata = b"link:" + os.fsencode(os.readlink(path))
+        elif path.is_file():
+            with path.open("rb") as stream:
+                metadata = hashlib.file_digest(stream, "sha256").digest()
+            metadata += b"x" if path.stat().st_mode & 0o111 else b"-"
+        elif path.is_dir() or not os.path.lexists(path):
+            # Gitlinks have no content in a normal flake checkout.
+            continue
+        else:
+            raise ValueError(f"Unexpected file type in the release: {name}")
+        digest.update(os.fsencode(name) + b"\0" + hashlib.sha256(metadata).digest())
+    return digest.hexdigest()
+
+
 def build_generation(account, configuration, root):
     cmd = [*NIX, "build", "--no-update-lock-file", "--out-link", str(root)]
     if configuration is None:
@@ -346,6 +424,7 @@ def run_profile(args):
         account.require_baseline_scope()
     with tempfile.TemporaryDirectory() as tmp:
         # Hold a GC root while building, inspecting and activating the same output.
+        stamp = release_fingerprint(account) if args.action == "apply" and args.configuration is None else None
         candidate = build_generation(account, args.configuration, Path(tmp) / "generation")
         if args.action == "build":
             print(candidate)
@@ -366,12 +445,25 @@ def run_profile(args):
                 raise ValueError("An interrupted user activation is recorded. Run userland rollback.")
             receipt = account.snapshot(candidate)
             receipt["selection"] = "baseline" if args.configuration is None else "private"
+            if stamp:
+                if release_fingerprint(account) != stamp:
+                    raise ValueError("The local release changed during the build. Retry with the desired checkout.")
+                receipt["releaseFingerprint"] = stamp
             if candidate == receipt["previous"]:
-                account.verify(receipt)
-                if args.action == "apply" and args.configuration and account.retained.exists():
+                differences = account.differences(receipt)
+                if differences:
+                    print("User environment needs repair: " + ", ".join(differences))
+                    if args.action == "apply":
+                        account.activate(receipt)
+                    return
+                if args.action == "apply" and account.retained.exists():
                     last = json.loads(account.retained.read_text())
-                    if last["candidate"] == candidate and last.get("selection") == "baseline":
-                        last["selection"] = "private"
+                    if last["candidate"] == candidate and (
+                        last.get("selection") != receipt["selection"] or stamp and last.get("releaseFingerprint") != stamp
+                    ):
+                        last["selection"] = receipt["selection"]
+                        if stamp:
+                            last["releaseFingerprint"] = stamp
                         write_receipt(account.retained, last)
                 print("No changes.")
                 return
