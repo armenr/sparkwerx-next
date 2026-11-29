@@ -1,0 +1,652 @@
+"""Trial Noctalia Greeter on the physical seat and preserve Ubuntu GDM recovery."""
+
+import argparse
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import platform
+import pwd
+import re
+import secrets
+import shlex
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import zipfile
+
+from .lock import host_lock
+
+
+STATE = Path("/var/lib/sparkwerx-greeter")
+LOCK = Path("/run/lock/sparkwerx-sessions.lock")
+GCREL = Path("/nix/var/nix/gcroots/sparkwerx-greeter")
+SELECTOR = Path("/etc/systemd/system/display-manager.service")
+UNIT = "sparkwerx-greeter.service"
+UNIT_PATH = SELECTOR.parent / UNIT
+NATIVE_SELECTOR = Path("/etc/X11/default-display-manager")
+GDM_EXEC = "/usr/sbin/gdm3"
+GDM_LINK = re.compile(r"(?:/usr)?/lib/systemd/system/(gdm3?\.service)")
+STORE = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+-]+")
+SESSION_ID = re.compile(r"[A-Za-z0-9]{1,24}")
+COMPOSITOR = re.compile(STORE.pattern + r"/bin/(Hyprland|\.Hyprland-wrapped|umbriel|\.umbriel-wrapped)")
+USER = "sparkwerx-greeter"
+USER_PAM = "sparkwerx-greetd"
+GREETER_PAM = "sparkwerx-greetd-greeter"
+HOME = Path("/var/lib/noctalia-greeter")
+SUPPORTED = ("ubuntu.desktop", "sparkwerx-hyprland.desktop", "sparkwerx-noctalia.desktop")
+PAM = (Path("/etc/pam.d") / USER_PAM, Path("/etc/pam.d") / GREETER_PAM)
+CONFIG = STATE / "config.toml"
+WORKER = STATE / "guard.pyz"
+MANAGED = (*PAM, CONFIG, UNIT_PATH, WORKER)
+FACTORY_TARGET = "graphical.target"
+TIMEOUT = "10min"
+SAFE_ENV = {"PATH": "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+
+
+class GreeterError(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise GreeterError(message)
+
+
+def hex_id(value, size):
+    return isinstance(value, str) and re.fullmatch(rf"[0-9a-f]{{{size}}}", value) is not None
+
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def properties(output):
+    return dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic(path, *, bytes_=None, target=None):
+    if target is None:
+        fd, name = tempfile.mkstemp(dir=path.parent)
+        temporary = Path(name)
+    else:
+        temporary = path.parent / (".sparkwerx-" + secrets.token_hex(16))
+        temporary.symlink_to(target)
+    try:
+        if target is None:
+            with os.fdopen(fd, "wb") as output:
+                os.fchmod(output.fileno(), 0o644)
+                output.write(bytes_)
+                output.flush()
+                os.fsync(output.fileno())
+        temporary.replace(path)
+        sync_directory(path.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def remove(path):
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    sync_directory(path.parent)
+
+
+def worker_payload():
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("__main__.py", "from sessions.greeter import main\nraise SystemExit(main())\n")
+        archive.writestr("sessions/__init__.py", "")
+        for name in ("greeter", "lock"):
+            archive.writestr(f"sessions/{name}.py", Path(__file__).with_name(name + ".py").read_bytes())
+    return buffer.getvalue()
+
+
+def timer_name(record):
+    return "sparkwerx-greeter-recover-" + record["id"]
+
+
+def generate(bundle, greeter, gdm):
+    command = shlex.join(["/usr/bin/env", "XDG_DATA_DIRS=/usr/local/share:/usr/share", greeter])
+    config = f"""[terminal]
+vt = 1
+switch = true
+
+[general]
+source_profile = false
+runfile = "/run/sparkwerx-greeter.run"
+service = "{USER_PAM}"
+
+[default_session]
+command = {json.dumps(command)}
+user = "{USER}"
+service = "{GREETER_PAM}"
+""".encode()
+    unit = f"""[Unit]
+Description=SparkWerx Noctalia Greeter on seat0 VT1
+After=systemd-user-sessions.service systemd-logind.service plymouth-quit-wait.service {gdm} getty@tty1.service
+Conflicts={gdm} getty@tty1.service
+
+[Service]
+Type=exec
+ExecStartPre=/usr/bin/test -c /dev/tty1
+ExecStart={bundle}/bin/greetd --config {CONFIG}
+Environment=PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+""".encode()
+    return config, unit
+
+
+class Host:
+    def __init__(self, root=Path("/"), owner=0):
+        self.root = root.resolve()
+        self.owner = owner
+
+    def path(self, path):
+        return self.root / Path(path).relative_to("/")
+
+    def command(self, *argv, check=True):
+        result = subprocess.run(argv, text=True, env=SAFE_ENV, capture_output=True, timeout=35)
+        if check and result.returncode:
+            detail = result.stderr.strip().splitlines()
+            raise GreeterError(f"{argv[0]} {argv[1]} failed" + (f" ({detail[0]})" if detail else ""))
+        return result.stdout.strip()
+
+    def systemctl(self, *argv, check=True):
+        return self.command("/usr/bin/systemctl", *argv, check=check)
+
+    def unit(self, name):
+        keys = ("Id", "LoadState", "ActiveState", "SubState", "FragmentPath", "DropInPaths", "Job", "MainPID")
+        return properties(self.systemctl("show", *("-p" + key for key in keys), name, check=False))
+
+    def boot(self):
+        return uuid.UUID(self.path("/proc/sys/kernel/random/boot_id").read_text().strip()).hex
+
+    def clock_ticks(self):
+        return int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
+
+    def platform(self):
+        require(sys.platform == "linux" and platform.machine() == "aarch64",
+                "run this operation locally on ARM64 Ubuntu 24.04")
+        release = self.path("/usr/lib/os-release").read_text()
+        require(re.search(r'^ID=(?:ubuntu|"ubuntu")$', release, re.M)
+                and re.search(r'^VERSION_ID="?24\.04"?$', release, re.M),
+                "the native PAM integration requires Ubuntu 24.04")
+
+    def regular(self, path):
+        path = self.path(path)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == self.owner and not info.st_mode & 0o022,
+                f"foreign file at {path}")
+        return path.read_bytes()
+
+    def link(self, path):
+        path = self.path(path)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        require(stat.S_ISLNK(info.st_mode) and info.st_uid == self.owner, f"foreign path at {path}")
+        return os.readlink(path)
+
+    def record(self):
+        directory = self.path(STATE)
+        if not os.path.lexists(directory):
+            return None
+        info = directory.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == self.owner and not info.st_mode & 0o022,
+                "unexpected greeter state directory")
+        value = self.regular(STATE / "state.json")
+        if value is None:
+            return None
+        record = json.loads(value)
+        require(isinstance(record, dict) and record.get("schema") == 1
+                and record.get("phase") in ("trial", "confirmed", "rollback")
+                and hex_id(record.get("id"), 32) and hex_id(record.get("boot"), 32)
+                and type(record.get("startTicks")) is int and record["startTicks"] >= 0
+                and isinstance(record.get("factory"), str) and GDM_LINK.fullmatch(record["factory"])
+                and isinstance(record.get("bundle"), str) and STORE.fullmatch(record["bundle"]),
+                "unrecognized greeter transaction")
+        files = record.get("files")
+        require(isinstance(files, dict) and set(files) == {str(path) for path in MANAGED}
+                and all(hex_id(value, 64) for value in files.values()),
+                "unrecognized greeter transaction file ownership")
+        if record["phase"] == "confirmed":
+            proof = record.get("proof")
+            require(isinstance(proof, dict) and proof.get("seat") == "seat0" and proof.get("vt") == 1
+                    and proof.get("type") in ("wayland", "x11") and proof.get("pam") == USER_PAM
+                    and proof.get("compositor") in ("gnome-shell", "Hyprland", "umbriel")
+                    and proof.get("desktopVisible") is True,
+                    "the confirmed greeter is missing its physical login proof")
+        return record
+
+    def save(self, record):
+        directory = self.path(STATE)
+        if not directory.exists():
+            directory.mkdir(mode=0o700)
+            directory.chmod(0o755)
+            sync_directory(directory.parent)
+        atomic(self.path(STATE / "state.json"), bytes_=json.dumps(record, sort_keys=True).encode() + b"\n")
+
+    def vendor(self):
+        raw = self.link(SELECTOR)
+        match = GDM_LINK.fullmatch(raw or "")
+        require(match and self.regular(NATIVE_SELECTOR) == (GDM_EXEC + "\n").encode(),
+                "the Ubuntu GDM display-manager selectors are unavailable or owned elsewhere")
+        gdm = self.unit("display-manager.service")
+        require(gdm.get("Id") in ("gdm.service", "gdm3.service") and gdm.get("LoadState") == "loaded"
+                and gdm.get("ActiveState") == "active"
+                and self.same_gdm(raw, gdm.get("FragmentPath")),
+                "the factory GDM service is not active from its vendor unit")
+        require(self.systemctl("get-default") == FACTORY_TARGET,
+                "this switch requires an existing graphical boot")
+        return raw, gdm["Id"]
+
+    def same_gdm(self, first, second):
+        return (GDM_LINK.fullmatch(first or "") and GDM_LINK.fullmatch(second or "")
+                and self.path(first).resolve() == self.path(second).resolve())
+
+    def idle(self):
+        require(self.property_values("show-seat", "seat0", "CanGraphical").get("CanGraphical") == "yes"
+                and all(stat.S_ISCHR(self.path(f"/dev/tty{vt}").stat().st_mode) for vt in (0, 1)),
+                "seat0, a graphical seat and the native VT are required")
+        rows = self.command("/usr/bin/loginctl", "list-sessions", "--no-legend", "--no-pager")
+        for row in rows.splitlines():
+            identifier = row.split()[0]
+            session = self.session(identifier)
+            if session.get("Seat") != "seat0" or session.get("Class") == "greeter":
+                continue
+            # Some greetd/PAM versions classify the fixed greeter identity as a
+            # user. A real regular desktop on any VT must log out first.
+            if session.get("Name") == USER or (session.get("Type") == "tty" and session.get("VTNr") != "1"):
+                continue
+            raise GreeterError("log out of the physical desktop or tty1 before switching display managers")
+
+    def property_values(self, action, subject, *keys):
+        return properties(self.command("/usr/bin/loginctl", action, *("-p" + key for key in keys), subject))
+
+    def session(self, identifier):
+        require(SESSION_ID.fullmatch(identifier), "invalid logind session ID")
+        return self.property_values("show-session", identifier, "User", "Name", "Seat", "Remote", "Class",
+                                    "VTNr", "Active", "Type", "Service", "Scope", "Desktop")
+
+    def prove_login(self, identifier, start_ticks):
+        props = self.session(identifier)
+        expected = {"Seat": "seat0", "Class": "user", "Remote": "no", "VTNr": "1", "Active": "yes",
+                    "Service": USER_PAM, "Scope": f"session-{identifier}.scope"}
+        require(all(props.get(key) == value for key, value in expected.items())
+                and props.get("Name") != USER and props.get("User", "").isdigit()
+                and int(props["User"]) >= 1000,
+                "log in through the trial greeter in the active local seat0 desktop before confirming")
+        require(props.get("Type") in ("wayland", "x11"),
+                "logind did not verify a graphical authenticated desktop session")
+        compositor = self.prove_graphics(int(props["User"]), identifier, props["Type"], start_ticks)
+        return {"seat": "seat0", "vt": 1, "type": props["Type"], "pam": USER_PAM,
+                "compositor": compositor}
+
+    def prove_graphics(self, uid, identifier, kind, start_ticks):
+        base = f"/user.slice/user-{uid}.slice"
+        direct = f"{base}/session-{identifier}.scope"
+        gnome = f"{base}/user@{uid}.service/session.slice/"
+        listeners = self.listeners()
+        shells = []
+        servers = []
+        for process in self.path("/proc").iterdir():
+            if not process.name.isdigit():
+                continue
+            try:
+                executable = os.readlink(process / "exe")
+                identity = re.search(r"^Uid:\s+(\d+)\s+(\d+)", (process / "status").read_text(), re.M)
+                groups = [line.split(":", 2)[-1] for line in (process / "cgroup").read_text().splitlines()]
+                started = int((process / "stat").read_text().rsplit(")", 1)[1].split()[19])
+                if not identity or started < start_ticks:
+                    continue
+                member = any(path == direct or path.startswith(direct + "/") for path in groups)
+                compositor = COMPOSITOR.fullmatch(executable)
+                native_shell = executable == "/usr/bin/gnome-shell"
+                if executable in ("/usr/lib/xorg/Xorg", "/usr/bin/Xorg") and member and int(identity[2]) in (0, uid):
+                    if kind == "x11":
+                        servers.extend(self.process_sockets(process, listeners))
+                elif int(identity[1]) == int(identity[2]) == uid and (native_shell or compositor):
+                    if not (member or (native_shell and any(path.startswith(gnome) for path in groups))):
+                        continue
+                    if kind == "wayland":
+                        for path in self.process_sockets(process, listeners):
+                            if re.fullmatch(rf"/run/user/{uid}/wayland-\d+", path):
+                                info = self.path(path).lstat()
+                                if stat.S_ISSOCK(info.st_mode) and info.st_uid == uid:
+                                    return "gnome-shell" if native_shell else compositor[1].lstrip(".").removesuffix("-wrapped")
+                    elif native_shell:
+                        environ = (process / "environ").read_bytes().split(b"\0")
+                        for variable in environ:
+                            matched = re.fullmatch(rb"DISPLAY=:(\d+)(?:\.\d+)?", variable)
+                            if matched:
+                                shells.append("/tmp/.X11-unix/X" + matched[1].decode())
+            except (OSError, ValueError, IndexError):
+                continue
+        if kind == "x11" and set(shells).intersection(servers):
+            return "gnome-shell"
+        raise GreeterError("no live compositor and display socket were verified for this new authenticated desktop")
+
+    def listeners(self):
+        result = {}
+        for line in self.path("/proc/net/unix").read_text().splitlines()[1:]:
+            fields = line.split(maxsplit=7)
+            if len(fields) == 8 and fields[3:6] == ["00010000", "0001", "01"]:
+                result[f"socket:[{fields[6]}]"] = fields[7]
+        return result
+
+    def process_sockets(self, process, listeners):
+        paths = []
+        for entry in (process / "fd").iterdir():
+            try:
+                socket = listeners.get(os.readlink(entry))
+            except FileNotFoundError:
+                continue
+            if socket:
+                paths.append(socket)
+        return paths
+
+    def desktops(self):
+        for name in SUPPORTED:
+            vendor = name == "ubuntu.desktop"
+            usable = self.desktop(self.path(Path("/usr/share/wayland-sessions") / name), vendor=vendor)
+            if vendor and not usable and os.access(self.path("/usr/bin/startx"), os.X_OK):
+                usable = self.desktop(self.path(Path("/usr/share/xsessions") / name), vendor=True)
+            require(usable,
+                    f"install the current native desktop entry for {name} before switching")
+
+    def settled_registration(self):
+        from . import register
+
+        registration = register.Registration(register.Host(root=self.root, owner=self.owner))
+        require(registration.status()["status"] == "registered",
+                "finish or recover native session registration before switching greeters")
+
+    def desktop(self, entry, *, vendor):
+        if not entry.is_file():
+            return False
+        info = entry.stat()
+        if info.st_uid != self.owner or info.st_mode & 0o022:
+            return False
+        if not vendor:
+            resolved = str(entry.resolve()).removeprefix(str(self.root).rstrip("/"))
+            if not re.fullmatch(STORE.pattern + r"/[^\n]+", resolved):
+                return False
+        fields = properties(entry.read_text().split("\n[", 1)[0])
+        if fields.get("Type") != "Application" or not fields.get("Name") or not fields.get("Exec"):
+            return False
+        return not vendor or "/usr/bin/gnome-session" in fields["Exec"]
+
+    def package(self, raw):
+        require(isinstance(raw, str) and STORE.fullmatch(raw), "choose an immutable session-greeter Nix output")
+        manifest = self.regular(Path(raw) / "share/sparkwerx/greeter.json")
+        require(manifest is not None, "the selected bundle has no greeter manifest")
+        data = json.loads(manifest)
+        require(isinstance(data, dict) and data.get("schema") == 1
+                and isinstance(data.get("greeter"), str)
+                and re.fullmatch(STORE.pattern + r"/bin/noctalia-greeter-session", data["greeter"])
+                and os.access(self.path(data["greeter"]), os.X_OK), "the greeter package is incomplete")
+        daemon = str(Path(raw) / "bin/greetd")
+        libraries = self.command("/lib/ld-linux-aarch64.so.1", "--list", daemon)
+        require("libpam.so.0 => /" in libraries and "/nix/store/" not in libraries,
+                "greetd does not resolve exclusively against the native Ubuntu PAM ABI")
+        pam = {}
+        for path, name in zip(PAM, ("user", "greeter")):
+            content = self.regular(Path(raw) / "share/sparkwerx/pam" / name)
+            require(content and b"@include login" in content, "the Ubuntu PAM templates are missing")
+            pam[path] = content
+        require(self.regular("/etc/pam.d/login") is not None, "the Ubuntu native login PAM policy is unavailable")
+        return data["greeter"], pam
+
+    def identity(self):
+        try:
+            pwd.getpwnam(USER)
+        except KeyError:
+            self.command("/usr/bin/systemd-sysusers", "--inline",
+                         f'u {USER} - "SparkWerx greeter" {HOME} /usr/sbin/nologin')
+        user = pwd.getpwnam(USER)
+        shadow = self.command("/usr/bin/getent", "shadow", USER).split(":")
+        require(0 < user.pw_uid < 1000 and user.pw_gid != 0 and user.pw_dir == str(HOME)
+                and user.pw_shell == "/usr/sbin/nologin" and os.getgrouplist(USER, user.pw_gid) == [user.pw_gid]
+                and len(shadow) > 1 and shadow[1].startswith(("!", "*")), "unexpected greeter account privileges")
+        home = self.path(HOME)
+        if not os.path.lexists(home):
+            home.mkdir(mode=0o700)
+            os.chown(home, user.pw_uid, user.pw_gid)
+            home.chmod(0o750)
+        info = home.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == user.pw_uid and info.st_gid == user.pw_gid
+                and stat.S_IMODE(info.st_mode) == 0o750, "the Noctalia Greeter state directory has foreign ownership")
+
+    def surfaces(self, record):
+        selector = self.link(SELECTOR)
+        require(selector == UNIT or self.same_gdm(selector, record["factory"]),
+                "the display-manager selector changed externally")
+        require(self.link(GCREL) in (None, record["bundle"]), "the greeter package pin changed externally")
+        for path in MANAGED:
+            content = self.regular(path)
+            require(content is None or digest(content) == record["files"][str(path)],
+                    f"greeter-managed file changed externally at {path}")
+
+    def runtime(self, record):
+        name = GDM_LINK.fullmatch(record["factory"])[1]
+        gdm = self.unit(name)
+        greeter = self.unit(UNIT)
+        require(gdm.get("ActiveState") == "inactive" and greeter.get("ActiveState") == "active"
+                and greeter.get("FragmentPath") == str(self.path(UNIT_PATH)) and not greeter.get("DropInPaths"),
+                "the trial greetd unit is not active with GDM stopped")
+        return greeter
+
+    def arm(self, record):
+        self.command("/usr/bin/systemd-run", "--quiet", "--on-active=" + TIMEOUT,
+                     "--timer-property=AccuracySec=1s", "--property=Restart=on-failure",
+                     "--property=RestartSec=5s", "--unit=" + timer_name(record),
+                     "/usr/bin/python3", "-I", "-B", str(WORKER), "_rollback", record["id"])
+        require(self.timer_waiting(record), "the same-boot automatic GDM fallback could not be armed")
+
+    def timer_waiting(self, record):
+        timer = self.unit(timer_name(record) + ".timer")
+        return timer.get("ActiveState") == "active" and timer.get("SubState") == "waiting"
+
+    def stop_guard(self, record, *, timer_worker=False):
+        stem = timer_name(record)
+        self.systemctl("stop", stem + ".timer", check=False)
+        if not timer_worker:
+            self.systemctl("stop", stem + ".service", check=False)
+
+    def apply(self, bundle, *, console_ready):
+        require(console_ready is True, "an independent root-capable console is required")
+        require(self.record() is None, "an existing greeter transaction requires status or rollback")
+        factory, gdm = self.vendor()
+        self.idle()
+        self.settled_registration()
+        self.desktops()
+        require(self.unit(UNIT).get("LoadState") == "not-found" and all(self.regular(path) is None for path in MANAGED)
+                and self.link(GCREL) is None, "a foreign greetd, PAM or pin configuration occupies the optional paths")
+        native = self.unit("greetd.service")
+        require(native.get("LoadState") == "not-found" or native.get("ActiveState") == "inactive"
+                and native.get("Job") in (None, "", "0"), "another greetd service is active or queued")
+        greeter, files = self.package(bundle)
+        files[CONFIG], files[UNIT_PATH] = generate(bundle, greeter, gdm)
+        files[WORKER] = worker_payload()
+        record = {"schema": 1, "id": secrets.token_hex(16), "phase": "trial", "boot": self.boot(),
+                  "factory": factory, "bundle": bundle, "startTicks": self.clock_ticks(),
+                  "files": {str(path): digest(content) for path, content in files.items()}}
+        self.save(record)
+        try:
+            atomic(self.path(GCREL), target=bundle)
+            self.identity()
+            for path, content in files.items():
+                atomic(self.path(path), bytes_=content)
+            self.systemctl("daemon-reload")
+            expected = self.unit(UNIT)
+            require(expected.get("FragmentPath") == str(self.path(UNIT_PATH)) and not expected.get("DropInPaths"),
+                    "the managed greetd unit is overridden")
+            self.arm(record)
+            require(self.vendor()[0] == factory, "the factory display-manager selector changed during preparation")
+            self.idle()
+            self.systemctl("start", UNIT)
+            self.runtime(record)
+        except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
+            self.restore(record)
+            raise
+
+    def confirm(self, identifier, *, desktop_visible):
+        require(desktop_visible is True, "confirm that the selected desktop is visible on the physical monitor")
+        record = self.record()
+        require(record and record["phase"] == "trial" and self.boot() == record["boot"],
+                "a trial from the current boot is required before confirmation")
+        self.surfaces(record)
+        require(self.link(SELECTOR) == record["factory"] and self.timer_waiting(record),
+                "the original boot selector and armed timer must remain in place until confirmation")
+        require(all(self.regular(path) is not None for path in MANAGED) and self.link(GCREL) == record["bundle"],
+                "the greeter trial assets are incomplete")
+        self.runtime(record)
+        proof = dict(self.prove_login(identifier, record["startTicks"]), desktopVisible=True)
+        require(self.timer_waiting(record), "the trial timer elapsed during verification")
+        # Record the accepted physical proof before publishing the boot alias.
+        # A power cut before either write still boots GDM or a proven greeter.
+        record = dict(record, phase="confirmed", proof=proof)
+        self.save(record)
+        try:
+            atomic(self.path(SELECTOR), target=UNIT)
+            self.systemctl("daemon-reload")
+            require(self.unit("display-manager.service").get("Id") == UNIT,
+                    "systemd did not select the confirmed greeter for the next boot")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self.restore(record)
+            raise
+        self.stop_guard(record)
+
+    def restore(self, record, *, timer_worker=False):
+        self.surfaces(record)
+        self.save(dict(record, phase="rollback"))
+        if self.link(SELECTOR) == UNIT:
+            atomic(self.path(SELECTOR), target=record["factory"])
+        self.systemctl("daemon-reload")
+        service = self.unit(UNIT)
+        if service.get("LoadState") == "loaded":
+            require(service.get("FragmentPath") == str(self.path(UNIT_PATH)) and not service.get("DropInPaths"),
+                    "the managed greetd service is overridden")
+            self.systemctl("stop", UNIT)
+        name = GDM_LINK.fullmatch(record["factory"])[1]
+        self.systemctl("start", name)
+        self.vendor()
+        self.stop_guard(record, timer_worker=timer_worker)
+        for path in MANAGED:
+            remove(self.path(path))
+        remove(self.path(GCREL))
+        self.systemctl("daemon-reload")
+        remove(self.path(STATE / "state.json"))
+
+    def status(self):
+        record = self.record()
+        if record is None:
+            self.vendor()
+            print("Ubuntu GDM is active and selected for graphical boot.")
+            return
+        self.surfaces(record)
+        if record["phase"] == "confirmed" and self.link(SELECTOR) == UNIT:
+            self.runtime(record)
+            proof = record["proof"]
+            print(f"Noctalia Greeter is active and selected for boot after a verified seat0 VT1 {proof['type']} login."
+                  f" The operator confirmed the visible {proof['compositor']} desktop.")
+        elif (record["phase"] == "trial" and self.boot() == record["boot"] and self.timer_waiting(record)):
+            self.runtime(record)
+            print("Noctalia Greeter trial active. Ubuntu GDM remains selected for reboot.")
+        else:
+            if self.boot() != record["boot"] and self.same_gdm(self.link(SELECTOR), record["factory"]):
+                self.vendor()
+                print("Ubuntu GDM is active and selected following reboot.")
+            print("Greeter recovery is pending. Use rollback to verify and restore Ubuntu GDM.")
+
+
+def require_registration_idle(host=None):
+    """Call under the shared host lock before replacing session registrations."""
+    host = Host() if host is None else host
+    record = host.record()
+    require(record is None, "restore vendor GDM before modifying the greeter's registered session set")
+
+
+def main(argv=None, host=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    host = Host() if host is None else host
+    try:
+        if len(args) == 2 and args[0] == "_rollback" and hex_id(args[1], 32):
+            require(os.geteuid() == host.owner, "greeter recovery needs root")
+            with host_lock(host.path(LOCK)):
+                record = host.record()
+                if record and record["id"] == args[1]:
+                    if record["phase"] != "confirmed" or host.same_gdm(host.link(SELECTOR), record["factory"]):
+                        host.restore(record, timer_worker=True)
+            return 0
+        parser = argparse.ArgumentParser(prog="sparkwerx sessions greeter", description=__doc__)
+        actions = parser.add_subparsers(dest="action")
+        actions.add_parser("status", help="read the active and boot display managers")
+        plan = actions.add_parser("plan", help="review the optional change while keeping GDM")
+        plan.add_argument("--bundle")
+        apply = actions.add_parser("apply", help="start a guarded trial on the physical console")
+        apply.add_argument("--bundle", required=True)
+        apply.add_argument("--console-ready", action="store_true", required=True)
+        confirm = actions.add_parser("confirm", help="retain boot selection after an authenticated physical login")
+        confirm.add_argument("--session-id", required=True)
+        confirm.add_argument("--desktop-visible", action="store_true", required=True,
+                             help="confirm that the selected desktop is visible on the physical display")
+        actions.add_parser("rollback", help="restore and verify vendor Ubuntu GDM")
+        options = parser.parse_args(args)
+        host.platform()
+        if options.action in (None, "status"):
+            host.status()
+        elif options.action == "plan":
+            host.status()
+            host.desktops()
+            if options.bundle:
+                host.package(options.bundle)
+            print("The trial needs an independent root-capable console, logged-out desktops and an active seat0 display."
+                  " GDM remains the boot default until a physical greetd login is verified.")
+            print("The ten-minute trial fallback can end a desktop started during the trial."
+                  " Rollback restores GDM and retains the locked greeter account and its appearance state.")
+        else:
+            require(os.geteuid() == host.owner, "the greeter change requires root on Ubuntu")
+            with host_lock(host.path(LOCK)):
+                if options.action == "apply":
+                    host.apply(options.bundle, console_ready=options.console_ready)
+                    print("Trial active. Sign in at the physical console, then confirm the visible desktop with its logind session ID.")
+                elif options.action == "confirm":
+                    host.confirm(options.session_id, desktop_visible=options.desktop_visible)
+                    print("Authenticated physical login verified. Noctalia Greeter is selected for boot.")
+                else:
+                    record = host.record()
+                    require(record is not None, "there is no greeter transaction to roll back")
+                    if record["phase"] == "confirmed":
+                        host.idle()
+                    host.restore(record)
+                    print("Ubuntu GDM is active and restored as the graphical boot default.")
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+        print(f"Greeter operation failed. {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
