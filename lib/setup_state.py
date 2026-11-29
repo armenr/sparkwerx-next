@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -152,7 +153,10 @@ def _read_record():
     record.setdefault("environment", None)
     _validate(record)
     if pending is not None:
-        _require(isinstance(pending, dict) and pending.keys() == {"proof", "receipt"}, "Invalid pending pair binding.")
+        _require(isinstance(pending, dict) and pending.keys() in ({"proof", "receipt"},
+                                                                   {"proof", "receipt", "boot", "environment"}),
+                 "Invalid pending pair binding.")
+        _check_baseline(pending.get("boot"), pending.get("environment"))
         _require(record["partner"] and record["proof"] is None, "Invalid pending pair binding.")
         _check_receipt(record["gpu"], record["partner"], pending["proof"], pending["receipt"])
     return record, pending
@@ -173,18 +177,27 @@ def _check_receipt(gpu, partner, proof, receipt):
              and {r["gpu"] for r in ranks} == {gpu, partner}, "The receipt names different GPU identities.")
 
 
-def _project(state, proof, receipt):
+def _check_baseline(boot, environment):
+    _require((boot is None and environment is None) or (_digest_ok(boot) and _digest_ok(environment)),
+             "Pair acceptance needs both the verified boot and runtime fingerprints.")
+
+
+def _project(state, proof, receipt, boot=None, environment=None):
     path = evidence_path([{"gpu_digest": gpu} for gpu in (state["gpu"], state["partner"])], state["port"])
     if _load(path) != receipt:
         _store(path, receipt)
-    if state["proof"] != proof:
-        state["proof"] = proof
-        _store(_directory() / "setup.json", state)
+    updated = dict(state, proof=proof)
+    if boot is not None:
+        updated.update(boot=boot, environment=environment)
+    if state != updated:
+        _store(_directory() / "setup.json", updated)
+        state.update(updated)
 
 
-def accept_pair(gpu, cluster, partner, port, proof, receipt, *, role=None, **options):
+def accept_pair(gpu, cluster, partner, port, proof, receipt, *, role=None, boot=None, environment=None, **options):
     """Reserve a specific partner before publishing its receipt. Retry safely after either write."""
     _check_receipt(gpu, partner, proof, receipt)
+    _check_baseline(boot, environment)
     _require(type(port) is int and port in (0, 1), "Select port 0 or 1.")
     _require(not (options.keys() - {"expected_proof"}), "Unknown pair acceptance option.")
     cluster = _cluster_id(cluster)
@@ -196,14 +209,17 @@ def accept_pair(gpu, cluster, partner, port, proof, receipt, *, role=None, **opt
         _require(state["partner"] in (None, partner) and state["expected_first"] in (None, partner),
                  "A different physical partner is bound to this role.")
         if pending:
-            _project(state, pending["proof"], pending["receipt"])
+            _project(state, **pending)
         if state["proof"] != proof:
             if "expected_proof" in options:
                 _require(options["expected_proof"] == state["proof"] or
                          (pending and options["expected_proof"] is None), "The pair proof changed. Reinspect both nodes.")
             state.update(partner=partner, proof=None)
-            _store(_directory() / "setup.json", dict(state, _accepting={"proof": proof, "receipt": receipt}))
-        _project(state, proof, receipt)
+            reservation = {"proof": proof, "receipt": receipt}
+            if boot is not None:
+                reservation.update(boot=boot, environment=environment)
+            _store(_directory() / "setup.json", dict(state, _accepting=reservation))
+        _project(state, proof, receipt, boot, environment)
         return state
 
 
@@ -249,7 +265,7 @@ def _worker(operation, fields):
     functions = (inspect_spark.private_digest, inspect_spark.gpu_identity, fabric_profile._digest,
                  fabric_profile.evidence_path, _require, _digest_ok, receipt_digest, _cluster_id,
                  _login_ok, _validate, _directory, _fsync_dir, _mkdir, _locked, _store, _load,
-                 _read_record, read, _check_receipt, _project, accept_pair, _accepted_receipt, _dispatch)
+                 _read_record, read, _check_receipt, _check_baseline, _project, accept_pair, _accepted_receipt, _dispatch)
     return ("# SparkWerx setup state " + operation + "\n"
             "from contextlib import contextmanager\nfrom pathlib import Path\n"
             "import fcntl, hashlib, ipaddress, json, os, re, subprocess, tempfile, uuid\n" +
@@ -284,6 +300,33 @@ def request(endpoint, operation, **fields):
     if state is not None:
         _validate(state)
     return state
+
+
+@contextmanager
+def local_apply_lock():
+    """Serialize the whole local provider/qualification workflow across processes."""
+    directory = _directory()
+    _mkdir(directory)
+    parent = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        info = os.fstat(parent)
+        _require(info.st_uid == os.geteuid() and not info.st_mode & 0o022, "Unsafe setup lock directory.")
+        flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open("setup-apply.lock", flags, 0o600, dir_fd=parent)
+        try:
+            info = os.fstat(fd)
+            _require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+                     and info.st_uid == os.geteuid() and info.st_nlink == 1, "Unsafe setup lock file.")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError("A local setup apply is running. Retry after it finishes.") from None
+            os.fsync(parent)
+            yield
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent)
 
 
 def propose_intent(previous, gpu, role, cluster=None, name=None, peer=None, port=None, expected_first=None):

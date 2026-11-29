@@ -126,7 +126,7 @@ class SetupStateTests(unittest.TestCase):
                     if len(calls) == fail_after:
                         raise OSError("lost connection")
                 with patch.object(state, "_store", interrupted), self.assertRaises(OSError):
-                    self.accept()
+                    self.accept(boot=GPU, environment=OTHER)
                 reserved = state.read()
                 self.assertEqual(reserved["partner"], PARTNER)
                 self.assertIsNone(reserved["proof"])
@@ -137,6 +137,7 @@ class SetupStateTests(unittest.TestCase):
                 path = evidence_path([{"gpu_digest": GPU}, {"gpu_digest": PARTNER}], 0)
                 self.assertEqual(json.loads(path.read_bytes()), receipt)
                 self.assertEqual(accepted["proof"], proof)
+                self.assertEqual((accepted["boot"], accepted["environment"]), (GPU, OTHER))
                 with patch.object(state, "_store", side_effect=AssertionError("unexpected state mutation")):
                     self.assertEqual(self.accept(expected_proof=None), accepted)
 
@@ -198,6 +199,30 @@ class SetupStateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unready"):
             self.accept()
         self.assertTrue(state.mark_ready(GPU, CLUSTER, GPU, PARTNER)["ready"])
+
+    def test_long_running_apply_lock_refuses_concurrent_runs_and_checks_mode(self):
+        with state.local_apply_lock():
+            with self.assertRaisesRegex(RuntimeError, "Retry"), state.local_apply_lock():
+                self.fail("competing apply acquired the same lock")
+            self.prepare()  # Per-operation updates use a separate lock.
+        with state.local_apply_lock():
+            lock = self.xdg / "sparkwerx/setup-apply.lock"
+            self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
+        lock.chmod(0o640)
+        with self.assertRaisesRegex(ValueError, "Unsafe setup lock"), state.local_apply_lock():
+            self.fail("unsafe file permissions")
+
+    def test_requalification_refreshes_boot_and_environment_only_from_ready_role(self):
+        self.prepare()
+        state.mark_ready(GPU, CLUSTER, boot=GPU, environment=PARTNER)
+        accepted = self.accept(boot=OTHER, environment=GPU)
+        self.assertEqual((accepted["boot"], accepted["environment"]), (OTHER, GPU))
+        self.assertEqual(state.read(), accepted)
+        with self.assertRaisesRegex(ValueError, "both"):
+            self.accept(boot=GPU)
+        state.begin_apply(GPU, CLUSTER)
+        with self.assertRaisesRegex(ValueError, "unready"):
+            self.accept(boot=GPU, environment=GPU)
 
     def test_denied_remote_accept_does_not_create_state_directory(self):
         proof, receipt = evidence()
