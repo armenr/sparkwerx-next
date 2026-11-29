@@ -120,9 +120,11 @@ runCommand "sparkwerx-local-sessions"
     Exec=$out/bin/$bin
     TryExec=$out/bin/$bin
     Type=Application
-    DesktopNames=$desktop;
     EOF
+      # Validate the freedesktop fields before adding GDM's session-specific
+      # DesktopNames key, which desktop-file-utils rejects on application files.
       desktop-file-validate "$share/wayland-sessions/sparkwerx-$kind.desktop"
+      printf 'DesktopNames=%s;\n' "$desktop" >>"$share/wayland-sessions/sparkwerx-$kind.desktop"
     done
     for provider in hyprland umbriel luciole; do
       make_entry "sparkwerx-portal-$provider" "portal-$provider"

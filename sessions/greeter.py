@@ -423,9 +423,11 @@ class Host:
                 "finish or recover native session registration before switching greeters")
 
     def gdm_requires_xorg(self):
-        policy = self.registration().host.wayland_evidence()
-        return any(policy[key]["waylandEnable"] == "false"
-                   for key in ("customConfig", "gdmRuntimeConfig", "gdm3RuntimeConfig"))
+        route = self.registration().host.wayland_evidence()["sessionRoute"]
+        policy = route["effectiveWaylandEnable"]
+        require(policy in ("true", "false", "unspecified"),
+                "inspect the effective GDM Wayland policy before switching login managers")
+        return policy == "false"
 
     def visible_title(self, fields):
         if any(fields.get(key, "").strip().lower() in ("true", "yes", "1") for key in ("Hidden", "NoDisplay")):

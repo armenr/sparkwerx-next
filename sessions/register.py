@@ -170,7 +170,11 @@ def session_route(gdm):
         action = "verify-at-gdm"
 
     reasons.append("live-gdm-selector-unverified")
-    return {"action": action, "reasons": reasons}
+    return {
+        "action": action,
+        "reasons": reasons,
+        "effectiveWaylandEnable": policy or "unknown",
+    }
 
 
 def sync_directory(path):

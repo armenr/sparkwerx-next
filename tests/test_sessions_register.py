@@ -207,6 +207,8 @@ class RegistrationTests(unittest.TestCase):
         self.assertFalse(result["gdm"]["liveMenuVerified"])
         route = result["gdm"]["sessionRoute"]
         self.assertEqual(route["action"], "offer-guarded-greetd")
+        with patch.object(greeter.Host, "registration", return_value=self.registration):
+            self.assertTrue(greeter.Host().gdm_requires_xorg())
         self.assertIn("gdm3-runtime-config-disables-wayland", route["reasons"])
         self.assertIn("nvidia-drm-modeset-unverified", route["reasons"])
         self.assertIn("native-gdm-fallback-required", route["reasons"])
@@ -237,10 +239,21 @@ class RegistrationTests(unittest.TestCase):
             route = self.registration.public_status()["gdm"]["sessionRoute"]
             self.assertEqual(route["action"], "verify-at-gdm")
             self.assertIn("gdm-runtime-enables-wayland", route["reasons"])
+            with patch.object(
+                greeter.Host, "registration", return_value=self.registration
+            ):
+                self.assertFalse(greeter.Host().gdm_requires_xorg())
             self.host.write(RUNTIME_CONFIG, "[daemon]\nWaylandEnable=false\n")
             route = self.registration.public_status()["gdm"]["sessionRoute"]
             self.assertEqual(route["action"], "inspect-gdm")
             self.assertIn("gdm-wayland-policy-conflict", route["reasons"])
+            with patch.object(
+                greeter.Host, "registration", return_value=self.registration
+            ):
+                with self.assertRaisesRegex(
+                    greeter.GreeterError, "inspect the effective"
+                ):
+                    greeter.Host().gdm_requires_xorg()
 
     def test_register_unregistered_rollback_and_reregister_keep_the_store_root(self):
         result = self.registration.change("register", self.bundle_a)
