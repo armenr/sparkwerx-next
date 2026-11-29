@@ -20,6 +20,47 @@ The default schedule checks daily at 09:00 UTC and catches up after downtime. Th
 
 To change policy or remove the schedule, run `sudo "$fw" schedule disable`. It checks whether the service has finished before removing its timer, autostart entry and Nix GC root. The local update receipt survives schedule removal. An unresolved flash or activation still needs reconciliation.
 
+### Observe a check-only pilot in GNOME
+
+From the pinned checkout on the pilot, take the ordinary account's baseline before full setup. The last command reads the stable LVFS metadata timestamp and the factory refresh interval in seconds.
+
+```sh
+./sparkwerx firmware check --json
+./sparkwerx firmware schedule status
+./sparkwerx firmware status --json
+fwupdmgr --json --no-remote-check --no-metadata-check --no-unreported-check get-remotes |
+  python3 -c 'import json,sys; print([{k:r.get(k) for k in ("Enabled","Mtime","RefreshInterval")} for r in json.load(sys.stdin)["Remotes"] if r.get("Id")=="lvfs"])'
+```
+
+Record the time in UTC, provider, power, state and offered versions. Keep raw inventories private. `provider=ready` requires the approved stable remote and a valid metadata age under 30 days. An empty target list with stale or unreadable metadata leaves the offer count unconfirmed. Record any existing timer policy and its package. An existing automatic window, foreign unit or different package needs review before choosing check-only.
+
+Use the reviewed full setup to enroll the pilot. In `firmware schedule status`, verify `current=true`, `policy.mode=check` and the expected release's firmware store path. From a GNOME terminal after login, confirm the active local session and check the watcher command against that same store path. If setup enrolled the watcher while GNOME was already running, sign out and back in to exercise graphical autostart.
+
+```sh
+loginctl show-session "$XDG_SESSION_ID" -p Active -p Desktop -p Type
+pgrep -a -u "$(id -u)" -f '[s]parkwerx-firmware notify --watch'
+TZ=UTC systemctl show sparkwerx-firmware-check.timer -p LastTriggerUSec -p NextElapseUSecRealtime
+```
+
+Before the next firing, monitor just the SparkWerx notification method in the ordinary user's session. When observing delivery at login, start the same monitor from a second terminal belonging to that user before login, using `--address "unix:path=/run/user/$(id -u)/bus"` in place of `--session` if the user bus is already running.
+
+```sh
+dbus-monitor --session --profile "type='method_call',interface='org.freedesktop.Notifications',member='Notify',arg0='SparkWerx'"
+```
+
+The daily timer is due at 09:00 UTC with one minute of scheduling accuracy. A previous missed firing can run on activation. First enrollment can wait until the next day. After the trigger, compare the service result and the saved report from a second terminal.
+
+```sh
+TZ=UTC systemctl show sparkwerx-firmware-check.timer -p LastTriggerUSec
+TZ=UTC systemctl show sparkwerx-firmware.service -p Result -p ExecMainStatus \
+  -p ExecMainStartTimestamp -p ExecMainExitTimestamp
+./sparkwerx firmware status --json
+```
+
+Look for a new trigger followed by a successful service exit and an `observed_at` Unix timestamp within the service's run, allowing for whole-second resolution. Record the saved observation and its metadata refresh result when present. Leave the timer on its normal schedule for this measurement.
+
+For a new offer or other genuine reportable change, record one `Notify` call, confirm the notice on the GNOME desktop, and keep the monitor running for at least 125 more seconds to cover two watcher polls. A healthy `current` report with zero offers and no receipt, deferral or refresh failure can stay silent. An unchanged event already delivered to this account can also stay silent. If monitoring starts after delivery, record the missed observation and retain the user's notification cache for the next event.
+
 ## Authorize updates for the current membership
 
 First-run checks, the check-only timer and notifications work before any update allowance is granted. To permit an attended or automatic update, use the installed `$fw` executable from the build above. Its absolute path under `/nix/store` selects the isolated launcher and pinned operator code. Run the plan while logged in as the ordinary Unix account that completed the setup wizard on this Spark.

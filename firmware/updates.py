@@ -3,6 +3,7 @@
 import secrets
 import subprocess
 
+from . import schedule
 from .discovery import discover
 from .provider import FactoryFwupd, ProviderError
 
@@ -165,7 +166,7 @@ class Updates:
                 or state.get("refresh", {}).get("result") == "failed"):
             self.acknowledge(state, grant, "declined", "prerequisites, release, power or running work changed")
             return
-        if automatic and not self.window_open():
+        if automatic and not schedule.in_window(schedule.policy()):
             self.acknowledge(state, grant, "declined", "maintenance window closed before dispatch")
             return
         if not 0 < grant["expires"] - self.h.now() <= FRESH_PEER + 30 or self.h.scope() != scope:
@@ -183,11 +184,6 @@ class Updates:
             self.h.save(state)
         self.observe(state)
         self.reconcile(state, scope)
-
-    def window_open(self):
-        from . import schedule
-        policy = schedule.policy()
-        return policy["mode"] == "auto" and schedule.in_window(policy)
 
     def issue(self, state, scope, target, device, automatic):
         grant = {"token": secrets.token_hex(16), "generation": scope["generation"], "member_id": target,
@@ -300,8 +296,12 @@ class Updates:
         with self.h.lock():
             state = self.h.load()
             scope = self.h.scope()
-            in_window = self.window_open() if automatic else False
-            if (automatic and not in_window and not open_receipt(state) and not state.get("grant")
+            policy = schedule.policy() if automatic else {}
+            auto_poll = policy.get("mode") == "auto"
+            in_window = auto_poll and schedule.in_window(policy)
+            # The five-minute timer can reuse a recent observation outside its
+            # window. Every firing of the daily check-only timer gets a report.
+            if (auto_poll and not in_window and not open_receipt(state) and not state.get("grant")
                     and state.get("scope") == public_scope(scope)
                     and 0 <= self.h.now() - state.get("observed_at", 0) < DAY):
                 # Close a previously advertised window as soon as the timer sees it.

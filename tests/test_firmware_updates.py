@@ -161,7 +161,8 @@ class RollingTests(unittest.TestCase):
         self.first = Updates(self.a, self.pa, self.a.inspect)
         self.second = Updates(self.b, self.pb, self.b.inspect)
         self.on = True
-        self.first.window_open = self.second.window_open = lambda: self.on
+        self.enterContext(patch("firmware.schedule.policy", return_value={"mode": "auto", "window": "00:00-01:00"}))
+        self.enterContext(patch("firmware.schedule.in_window", side_effect=lambda policy: self.on))
 
     def pair(self):
         for node, peer in ((self.a, self.b), (self.b, self.a)):
@@ -265,6 +266,18 @@ class RollingTests(unittest.TestCase):
         self.assertEqual(self.first.process("tick")["refresh"]["result"], "failed")
         self.assertFalse(self.pa.calls)
 
+    def test_daily_check_observes_new_offers_when_timer_fires_under_24h_apart(self):
+        updates = Updates(self.a, self.pa, self.a.inspect)
+        with patch("firmware.schedule.policy", return_value={"mode": "check", "window": None}):
+            first = updates.process("tick")
+            self.a.time += 86400 - 30
+            self.a.actual["devices"][0]["target"] = "1.2"
+            second = updates.process("tick")
+        self.assertEqual(second["observed_at"], self.a.time)
+        self.assertEqual(second["observation"]["devices"][0]["target"], "1.2")
+        self.assertEqual(second["refresh"], first["refresh"])
+        self.assertFalse(self.pa.calls)
+
     def test_power_cycle_must_be_acknowledged_after_changed_boot_before_verification(self):
         self.a.actual["devices"][0]["activation"] = "power-cycle"
         self.assertEqual(self.first.process("tick")["receipt"]["phase"], "staged")
@@ -273,7 +286,7 @@ class RollingTests(unittest.TestCase):
         self.assertEqual(self.first.process("reconcile", power_cycled=True)["receipt"]["phase"], "verified")
 
     def test_dead_window_rechecked_just_before_provider_dispatch(self):
-        with patch.object(self.first, "window_open", side_effect=[True, False]):
+        with patch("firmware.schedule.in_window", side_effect=[True, False]):
             self.assertEqual(self.first.process("tick")["receipt"]["phase"], "declined")
         self.assertFalse(self.pa.calls)
 
