@@ -1,0 +1,47 @@
+diff --git a/cmake/compile_definitions/common.cmake b/cmake/compile_definitions/common.cmake
+index 94fbb14..8f87d6a 100644
+--- a/cmake/compile_definitions/common.cmake
++++ b/cmake/compile_definitions/common.cmake
+@@ -71,8 +71,7 @@ endif()
+ add_subdirectory("${CMAKE_SOURCE_DIR}/third-party/libvirtualhid")
+ list(APPEND SUNSHINE_EXTERNAL_LIBRARIES libvirtualhid::libvirtualhid)
+ list(APPEND PLATFORM_TARGET_FILES
+-        "${CMAKE_SOURCE_DIR}/src/platform/virtualhid_input.h"
+-        "${CMAKE_SOURCE_DIR}/src/platform/virtualhid_input.cpp")
++        "${CMAKE_SOURCE_DIR}/src/platform/virtualhid_input.h")
+
+ # build libevdev before the libvirtualhid target when using the ExternalProject fallback
+ if(EXTERNAL_PROJECT_LIBEVDEV_USED AND TARGET libvirtualhid)
+diff --git a/cmake/compile_definitions/linux.cmake b/cmake/compile_definitions/linux.cmake
+index 485e419..25934c4 100644
+--- a/cmake/compile_definitions/linux.cmake
++++ b/cmake/compile_definitions/linux.cmake
+@@ -301,7 +301,11 @@ set(LIBEVDEV_CUSTOM_INCLUDE_DIR "${EVDEV_INCLUDE_DIR}")
+ set(LIBEVDEV_CUSTOM_LIBRARY "${EVDEV_LIBRARY}")
+
+ list(APPEND PLATFORM_TARGET_FILES
+-        "${CMAKE_SOURCE_DIR}/src/platform/linux/input/virtualhid.cpp")
++        "${CMAKE_SOURCE_DIR}/src/platform/linux/input/sparkwerx/wayland-input.cpp"
++        "${CMAKE_SOURCE_DIR}/src/platform/linux/input/sparkwerx/virtual-keyboard.c"
++        "${CMAKE_SOURCE_DIR}/src/platform/linux/input/sparkwerx/virtual-pointer.c")
++pkg_check_modules(SPARKWERX_XKB REQUIRED IMPORTED_TARGET xkbcommon)
++list(APPEND PLATFORM_LIBRARIES PkgConfig::SPARKWERX_XKB)
+
+ # AppImage and Flatpak
+ if (${SUNSHINE_BUILD_APPIMAGE})
+diff --git a/src/input.cpp b/src/input.cpp
+index a12514d..9d43fd3 100644
+--- a/src/input.cpp
++++ b/src/input.cpp
+@@ -2296,9 +2296,8 @@ namespace input {
+         key_press_repeat_id = nullptr;
+         reset_mouse_buttons();
+         reset_keyboard_keys();
+-        auto &context = platf::virtualhid::get_input_context(platf_input);
+-        context.refresh_keyboard();
+-        context.refresh_mouse();
++        // The private keyboard and pointer belong to this compositor session.
++        // They have no system-wide virtual driver to refresh.
+       }
+     });
+   }
