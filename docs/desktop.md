@@ -75,6 +75,8 @@ The verifier checks decoded geometry, packet/frame ordering, and repeated transi
 
 On 2026-11-29 the ARM64 Nix build produced the private Sunshine executable, a native `sm_121` CUDA image, the Hyprland compositor and the installed stream launcher. The Wayland client/server fixture passed keyboard, modifier, pointer, scroll, teardown and invalid-session cases. The packaged Hyprland parser accepted all three presets. All eight saved-capture tests passed on ARM64 with the locked FFmpeg, including actual encode/decode for three codecs and rejection of static video and inconsistent packet boundaries.
 
+An ARM64 QEMU guest with no external NIC exercised the packaged nftables 1.1.7 rules across synthetic LAN, Tailscale and loopback interfaces. All 36 IPv4/IPv6 TCP/UDP probes passed, including loopback administration and cleanup that preserved an unrelated table. [Network fixture](../tests/test_desktop_stream_netns.py)
+
 An unprivileged ARM64 systemd 252 test constructed the factory and headless cold-boot job graphs. It retained Dashboard Admin, Docker, Tailscale, NVIDIA persistence and the rollback timer, and scheduled GDM and the Dashboard GUI only in the factory graph. Removing the Dashboard conflict in a negative control scheduled the GUI in headless mode. Runtime timer expiry, real console recovery, GPU rendering, pairing and client reconnect still need a run on the target DGX OS release.
 
 ## Evidence carried forward
