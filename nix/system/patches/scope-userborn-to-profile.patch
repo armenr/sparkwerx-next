@@ -1,0 +1,42 @@
+diff --git a/crates/system-manager-engine/src/activate.rs b/crates/system-manager-engine/src/activate.rs
+index fce3d8d..5bfc7f5 100644
+--- a/crates/system-manager-engine/src/activate.rs
++++ b/crates/system-manager-engine/src/activate.rs
+@@ -150,8 +150,11 @@ pub fn activate(store_path: &StorePath, ephemeral: bool) -> Result<()> {
+             services::restart_sysinit_reactivation_target()?;
+ 
+             // Restart userborn before tmpfiles so users exist when tmpfiles runs
+-            if let Err(e) = services::restart_userborn_if_exists() {
+-                log::error!("Error restarting userborn.service: {e}");
++            let userborn = crate::etc_dir(ephemeral).join("systemd/system/userborn.service");
++            if etc_tree.contains(&userborn) {
++                if let Err(e) = services::restart_userborn_if_exists() {
++                    log::error!("Error restarting userborn.service: {e}");
++                }
+             }
+ 
+             log::info!("Activating tmp files...");
+diff --git a/crates/system-manager-engine/src/deactivate.rs b/crates/system-manager-engine/src/deactivate.rs
+index 3b80f2b..56fe8ae 100644
+--- a/crates/system-manager-engine/src/deactivate.rs
++++ b/crates/system-manager-engine/src/deactivate.rs
+@@ -13,12 +13,13 @@ pub fn deactivate() -> Result<()> {
+     let old_state = StateV1::from_file(state_file)?;
+     log::debug!("{old_state:?}");
+ 
+-    if let Err(e) = users::lock_managed_users() {
+-        log::error!("Error locking managed user accounts: {e}");
+-    }
+-
+-    if let Err(e) = users::restore_original_shells() {
+-        log::error!("Error restoring original shell paths: {e}");
++    if old_state.services.contains_key("userborn.service") {
++        if let Err(e) = users::lock_managed_users() {
++            log::error!("Error locking managed user accounts: {e}");
++        }
++        if let Err(e) = users::restore_original_shells() {
++            log::error!("Error restoring original shell paths: {e}");
++        }
+     }
+ 
+     match etc_files::deactivate(old_state.file_tree) {
