@@ -23,7 +23,7 @@ Create a directory outside the public checkout for a private `flake.nix`. Substi
 
 ```nix
 {
-  inputs.sparkwerx.url = "path:/absolute/path/to/SparkWerx";
+  inputs.sparkwerx.url = "git+file:///absolute/path/to/SparkWerx";
   outputs = { sparkwerx, ... }:
     let
       sparkHome = sparkwerx.lib.mkUserEnvironment {
@@ -87,4 +87,4 @@ The Chromium, Zed and LM Studio recipes remain independent graphical candidates,
 
 Run `python3 -B nix/userland/tools/releases.py` to check the four direct vendor pins. Exit 2 means a candidate changed. `--update` records a reviewable diff, including a byte hash of a changed LM Studio AppImage. GitHub-hosted bundles use the publisher's digest, and Nix verifies the fetched bytes. Reevaluate the matched Nixpkgs recipes and rebuild the affected ARM64 outputs before promotion.
 
-The disposable ARM64 Linux run built the headless environment, Codex, Zed and LM Studio. A non-root test account activated a first generation, rolled it back, updated a profile from a private module, rolled that update back, and returned an empty plan. A failing activation restored its predecessor, and rollback preserved an independently edited file. Headless, GNOME, KDE, Hyprland, the separate portal selection and the administrative profile were evaluated. The original per-host snapshots, arbitrary assistant permissions and private preferences remain outside the shared environment.
+On an ARM64 Linux builder, `nix build .#checks.aarch64-linux.user-environment` checks the composed modes and runs all three base tools plus the optional Codex CLI. The disposable ARM64 Linux run also built Zed and LM Studio. A non-root test account activated a first generation, rolled it back, updated a profile from a private module, rolled that update back, and returned an empty plan. A failing activation restored its predecessor, and rollback preserved an independently edited file. Headless, GNOME, KDE, Hyprland, the separate portal selection and the administrative profile were evaluated. The original per-host snapshots, arbitrary assistant permissions and private preferences remain outside the shared environment.
