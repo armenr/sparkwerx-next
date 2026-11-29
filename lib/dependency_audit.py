@@ -31,6 +31,10 @@ def manifest_value(manifest, key):
 
 
 def selected_sources(root):
+    # The installed operator retains its exact source, including the package recipes.
+    packaged = root / "release-source"
+    if packaged.is_symlink():
+        root = packaged.resolve(strict=True)
     registry = json.loads((root / "nix/audit-sources.json").read_text())
     for spec in registry:
         source = dict(spec, root=root, revision=None)
@@ -274,11 +278,8 @@ def main(argv=None):
     parser.add_argument("--offline", action="store_true", help="print the release pins without contacting upstream")
     parser.add_argument("--json", action="store_true", help="print machine-readable findings")
     args = parser.parse_args(argv)
-    # Packaged operators carry the complete selected release at this link.
-    packaged = ROOT / "release-source"
     try:
-        root = packaged.resolve(strict=True) if packaged.is_symlink() else ROOT
-        sources = list(selected_sources(root))
+        sources = list(selected_sources(ROOT))
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"Cannot read the release inventory: {error}", file=sys.stderr)
         return 1
