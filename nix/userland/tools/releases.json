@@ -1,0 +1,26 @@
+{
+  "devbox": {
+    "version": "0.23.0",
+    "release": "https://github.com/jetify-com/devbox/releases/tag/0.23.0",
+    "url": "https://github.com/jetify-com/devbox/releases/download/0.23.0/devbox_0.23.0_linux_arm64.tar.gz",
+    "hash": "sha256-lCiuXJEpKv+IALyO/6L7lLUc4OimIm/7YeYkMaI6qQE="
+  },
+  "codex": {
+    "version": "0.172.0",
+    "release": "https://github.com/openai/codex/releases/tag/rust-v0.172.0",
+    "url": "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-package-aarch64-unknown-linux-musl.tar.gz",
+    "hash": "sha256-+vF7gHGSfzM0aoBdyMtF3k4IwNdc8OXmjOzdyii4hh4="
+  },
+  "zed": {
+    "version": "1.30.2",
+    "release": "https://github.com/zed-industries/zed/releases/tag/v1.30.2",
+    "url": "https://github.com/zed-industries/zed/releases/download/v1.30.2/zed-linux-aarch64.tar.gz",
+    "hash": "sha256-SX4XMih+l0/Okmj4KOEFOuOE/ewZPL2B+LDClK4O/m8="
+  },
+  "lmstudio": {
+    "version": "0.4.29-2",
+    "release": "https://lmstudio.ai/download/latest/linux/arm64",
+    "url": "https://installers.lmstudio.ai/linux/arm64/0.4.29-2/LM-Studio-0.4.29-2-arm64.AppImage",
+    "hash": "sha256-Z2HRJOe1RGAYx2CBNfj1ilRioXFMRroSZ+Z4KKM8DpQ="
+  }
+}
