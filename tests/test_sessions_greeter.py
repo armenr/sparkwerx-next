@@ -90,6 +90,8 @@ class Fixture(greeter.Host):
     def unit(self, name):
         if name == "display-manager.service":
             name = Path(self.link(greeter.SELECTOR)).name
+        if name == "gdm3.service":
+            name = "gdm.service"
         if name == "gdm.service":
             fragment = FACTORY
         elif name == greeter.UNIT and self.path(greeter.UNIT_PATH).exists():
@@ -123,7 +125,7 @@ class Fixture(greeter.Host):
             self.running.add(greeter.UNIT)
             return ""
         if args[0] == "start":
-            self.running.add(args[1])
+            self.running.add("gdm.service" if args[1] == "gdm3.service" else args[1])
             return ""
         if args[0] == "stop":
             self.running.discard(args[1])
@@ -175,6 +177,23 @@ class GreeterTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("registration", error)
         self.assertFalse(self.host.path(greeter.STATE).exists())
+
+    def test_accepts_and_restores_nobles_actual_gdm3_alias(self):
+        fragment = self.host.path(FACTORY)
+        fragment.parent.mkdir(parents=True)
+        fragment.touch()
+        fragment.with_name("gdm3.service").symlink_to("gdm.service")
+        self.host.path("/lib").symlink_to("usr/lib")
+        original = "/lib/systemd/system/gdm3.service"
+        selector = self.host.path(greeter.SELECTOR)
+        selector.unlink()
+        selector.symlink_to(original)
+        self.assertEqual(self.main("status")[0], 0)
+        self.trial()
+        self.host.physical_login()
+        self.assertEqual(self.main("confirm", "--session-id", "c5", "--desktop-visible")[0], 0)
+        self.assertEqual(self.main("rollback")[0], 0)
+        self.assertEqual(self.host.link(greeter.SELECTOR), original)
 
     def test_trial_generated_configs_and_rollback_worker(self):
         record = self.trial()

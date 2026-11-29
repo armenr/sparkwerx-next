@@ -255,11 +255,15 @@ class Host:
         gdm = self.unit("display-manager.service")
         require(gdm.get("Id") in ("gdm.service", "gdm3.service") and gdm.get("LoadState") == "loaded"
                 and gdm.get("ActiveState") == "active"
-                and gdm.get("FragmentPath") in (raw, "/usr" + raw if raw.startswith("/lib/") else raw[4:]),
+                and self.same_gdm(raw, gdm.get("FragmentPath")),
                 "the factory GDM service is not active from its vendor unit")
         require(self.systemctl("get-default") == FACTORY_TARGET,
                 "this switch requires an existing graphical boot")
         return raw, gdm["Id"]
+
+    def same_gdm(self, first, second):
+        return (GDM_LINK.fullmatch(first or "") and GDM_LINK.fullmatch(second or "")
+                and self.path(first).resolve() == self.path(second).resolve())
 
     def idle(self):
         require(self.property_values("show-seat", "seat0", "CanGraphical").get("CanGraphical") == "yes"
@@ -435,7 +439,9 @@ class Host:
                 and stat.S_IMODE(info.st_mode) == 0o750, "the Noctalia Greeter state directory has foreign ownership")
 
     def surfaces(self, record):
-        require(self.link(SELECTOR) in (record["factory"], UNIT), "the display-manager selector changed externally")
+        selector = self.link(SELECTOR)
+        require(selector == UNIT or self.same_gdm(selector, record["factory"]),
+                "the display-manager selector changed externally")
         require(self.link(GCREL) in (None, record["bundle"]), "the greeter package pin changed externally")
         for path in MANAGED:
             content = self.regular(path)
@@ -567,7 +573,7 @@ class Host:
             self.runtime(record)
             print("Noctalia Greeter trial active. Ubuntu GDM remains selected for reboot.")
         else:
-            if self.boot() != record["boot"] and self.link(SELECTOR) == record["factory"]:
+            if self.boot() != record["boot"] and self.same_gdm(self.link(SELECTOR), record["factory"]):
                 self.vendor()
                 print("Ubuntu GDM is active and selected following reboot.")
             print("Greeter recovery is pending. Use rollback to verify and restore Ubuntu GDM.")
@@ -589,7 +595,7 @@ def main(argv=None, host=None):
             with host_lock(host.path(LOCK)):
                 record = host.record()
                 if record and record["id"] == args[1]:
-                    if record["phase"] != "confirmed" or host.link(SELECTOR) == record["factory"]:
+                    if record["phase"] != "confirmed" or host.same_gdm(host.link(SELECTOR), record["factory"]):
                         host.restore(record, timer_worker=True)
             return 0
         parser = argparse.ArgumentParser(prog="sparkwerx sessions greeter", description=__doc__)
