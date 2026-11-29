@@ -138,6 +138,20 @@ def probe_cloned_install(facts, boot_id, gpu_uuid):
 
 
 class OnboardPlanTests(unittest.TestCase):
+    def test_factory_build_and_ota_release_metadata(self):
+        probe = runpy.run_path(str(REPO / "lib" / "inspect_spark.py"))["dgx_release"]
+        factory = 'DGX_SWBUILD_VERSION="7.6.0"'
+        ota = 'DGX_OTA_VERSION="7.6.1"'
+        for contents, expected in (
+            (factory, "7.6.0"),
+            (factory + '\nDGX_OTA_VERSION=""', "7.6.0"),
+            (ota + "\n" + factory, "7.6.1"),
+            (factory + "\n" + ota, "7.6.1"),
+            ("DGX_NAME=DGX Spark", None),
+        ):
+            with self.subTest(contents=contents), patch.dict(probe.__globals__, read=lambda _: contents):
+                self.assertEqual(probe(), expected)
+
     def setUp(self):
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
