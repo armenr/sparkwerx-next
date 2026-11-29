@@ -18,7 +18,7 @@ Both GB10s passed the standalone check and an eight-iteration NCCL 2.32.7 all-re
 
 The pilot also passed an ordinary reboot, a fresh standalone GPU test and a second distributed run driven by the locked flake. The remaining physical milestone is factory recovery and rejoining the surviving sibling from the same release. Recovery requires the owner's explicit authorization for the selected machine. [Selected delivery, issue #1](https://github.com/armenr/sparkwerx-next/issues/1) · [Recovery guide](docs/factory-recovery.md)
 
-Use the public [legacy repository](https://github.com/armenr/sparkwerx) for historical evidence. Its [graphics branch](https://github.com/armenr/sparkwerx/pull/7) and [separate workstation trial](https://github.com/armenr/sparkwerx/pull/8) have evidence beyond its default branch. The workstation trial used a different machine. Neither draft defines the desired state of these two nodes.
+The [consolidation record](docs/consolidation.md) covers the useful baseline and graphics work from the earlier implementation. New ports, operator instructions, and acceptance evidence are maintained here. The separate workstation branch remains parked. [Consolidation issue](https://github.com/armenr/sparkwerx-next/issues/3)
 
 After cluster commissioning and the pilot recovery rehearsal, a repeatable stock workload can support comparisons with a CachyOS-style scheduler or a custom GB10 kernel. See the [kernel experiment and hardware evidence](docs/kernel-experiments.md).
 
@@ -60,6 +60,8 @@ Use NVIDIA's [Spark cabling guide](https://build.nvidia.com/spark/connect-multip
 ## Toolchain candidates
 
 Apply the [upstream freshness and patch policy](docs/dependencies.md) at each selection, update review and release qualification. A deployment uses the accepted immutable pins.
+
+Use `nix run . -- audit` to compare release selections and tracked flake refs with their upstream publishers. Use `--offline` to inspect the checked-out pins or `--json` for automation. [Dependency policy](docs/dependencies.md)
 
 On November 29 the official [Nix download](https://nixos.org/download/) listed 2.36.0, the [NixOS installer](https://github.com/NixOS/nix-installer/releases/tag/2.35.4) listed 2.35.4, and [Tailscale](https://github.com/tailscale/tailscale/releases/tag/v1.104.7) listed 1.104.7. Nixpkgs has a [26.11 branch](https://github.com/NixOS/nixpkgs/tree/nixos-26.11). The newest matching published release branches I found across Nixpkgs, [Home Manager](https://github.com/nix-community/home-manager/tree/release-26.05) and [System Manager](https://github.com/numtide/system-manager/tree/release-26.05) were 26.05. These are candidates to qualify. Resolve the newest compatible set again when writing the lockfile. Check the vendor recovery image and OTA for the actual hardware at qualification time. Record the installed version and the recovery image version separately.
 

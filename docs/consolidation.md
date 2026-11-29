@@ -1,0 +1,15 @@
+# Legacy consolidation
+
+SparkWerx's maintained code, operator instructions, and acceptance evidence belong in this repository. The source review covered legacy `main` at `fd5cf97` and the graphics branch at `d7fbd9d`. The separate workstation branch at `7c2a38b` remains open and parked by owner decision. Its branch-only workstation setup and model-serving controls are outside this release. [Delivery issue](https://github.com/armenr/sparkwerx-next/issues/3)
+
+| Capability | Legacy behavior worth preserving | Successor owner and current status |
+| --- | --- | --- |
+| One Spark and fleet commissioning | Plan from observed state, resume safely and recover one installation. | The public flake and `onboard` support one or two Sparks. Both physical GPUs and both fabric paths passed qualification, including after a pilot reboot. Physical cold rejoin remains open. [Hardware evidence](qualification.md) |
+| Management | A working peer retains its enrollment when changing a profile. A clean Spark needs an enrollment path. | The existing-fabric operator uses each node's actual account. The cold-start bootstrap is being verified against the factory image. [Recovery](factory-recovery.md) |
+| Nix and user profiles | Adopt or install Nix, manage small fleet and personal selections independently, update and roll back generations, isolate optional graphical applications. | The flake owns release inputs. User-profile and runtime lifecycle ports are active under issue #3. |
+| System generations | Record exact prior state, retain rollback generations, and arm recovery before a disruptive change. | The guarded opt-in system role is being refactored. Hardcoded pilot paths, numbered generations and one-time repair scripts are historical data. |
+| Graphics and remote desktop | Select headless or factory GNOME, verify capture and input, recover display changes, and test a Sunshine/Moonlight session. | The port includes graphics PR #7, its upstream changes, and its diagnostic evidence. These roles are optional on a compute-only Spark. |
+| Release and contributor tooling | ARM64 checks, pinned CI actions, local developer tools, documentation checks and tested release gates. | A dedicated development workflow is being consolidated with the successor's GitHub work spine. |
+| Operations and dependency drift | Inspect upstream stable releases and exact source revisions independently of the installed versions. | `sparkwerx audit` reads the real release manifests and direct flake inputs. The repository-local [operations skill](../.agents/skills/dgx-spark-ops/SKILL.md) routes agents to the maintained commands. |
+
+The old host inventories, fixed store paths, private account mappings, and historical deployment commands do not belong in generic configuration. Retain their decision or failure condition in the owning procedure when it changes how the current operator behaves. Attribute legacy fixture or hardware evidence to its original environment. Treat new builds and new physical trials as separate results.
