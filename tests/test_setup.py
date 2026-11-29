@@ -3,16 +3,22 @@
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from io import StringIO
+import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 from uuid import UUID
+
+from lib import setup_artifacts, standalone
+from lib.release import NCCL
+from lib.standalone_bundle import RuntimeBundle
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +50,9 @@ def snapshot(directory):
             for p in directory.rglob("*")}
 
 
+inspect_unrealized_runtime = standalone.inspect_environment
+
+
 class Terminal(StringIO):
     def isatty(self):
         return True
@@ -53,7 +62,7 @@ class SetupTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(directory.name).resolve()
         self.homes = {}
         for endpoint in (FIRST, JOIN, FLEET):
             home = self.root / endpoint.split("@")[0]
@@ -72,6 +81,69 @@ class SetupTests(unittest.TestCase):
         self.ready_runtimes = set()
         self.runtime_fingerprints = {FIRST: "f" * 64, JOIN: "f" * 64}
         self.provider_roles = set()
+        self.store = self.root / "store"
+        self.package = self.store / ("0" * 32 + "-nccl-portable")
+        self.nix = self.root / "nix"
+        self.nix.touch()
+        self.make_bundle(self.package)
+        self.artifact_visible = True
+        self.fail_build = False
+        self.refresh_build = False
+        self.artifact_links = []
+        self.roots_at_acceptance = []
+        self.artifact_calls = []
+        self.runtime_choices = []
+        self.installed_manifests = {}
+        self.nix_error = None
+
+    def make_bundle(self, directory, payload=b"fixture"):
+        library = directory / "lib/libnccl.so.2"
+        license = directory / "share/licenses/nccl/LICENSE.txt"
+        library.parent.mkdir(parents=True, exist_ok=True)
+        license.parent.mkdir(parents=True, exist_ok=True)
+        header = bytearray(64)
+        header[:7] = b"\x7fELF\x02\x01\x01"
+        header[16:20] = b"\x03\x00\xb7\x00"
+        library.write_bytes(header + payload)
+        license.write_bytes(b"fixture license")
+        manifest = {k: NCCL[k] for k in ("version", "revision", "archiveSha256", "cudaArch")}
+        manifest.update(schemaVersion=1, system="aarch64-linux", soname="libnccl.so.2",
+                        librarySha256=hashlib.sha256(library.read_bytes()).hexdigest())
+        (directory / "runtime.json").write_text(json.dumps(manifest))
+
+    def nix_command(self, args, **kwargs):
+        self.assertEqual(args[0], self.nix)
+        self.assertIn("--no-update-lock-file", args)
+        self.assertIn("--no-write-lock-file", args)
+        release = setup_artifacts.reference("nccl-portable")
+        if args[3] == "eval":
+            self.assertIn("--offline", args)
+            self.assertEqual(args[-1], release + ".outPath")
+            self.artifact_calls.append("eval")
+            return subprocess.CompletedProcess(args, 0 if self.artifact_visible else 1, str(self.package))
+        self.assertEqual(args[3], "build")
+        self.assertTrue(kwargs["check"])
+        self.assertEqual(args[-1], release)
+        self.artifact_calls.append("build")
+        if self.fail_build:
+            raise subprocess.CalledProcessError(1, args)
+        if self.refresh_build:
+            self.make_bundle(self.package, b"different selected bytes")
+        link = Path(args[args.index("--out-link") + 1])
+        link.symlink_to(self.package)
+        self.artifact_links.append(link)
+        self.artifact_visible = True
+        return subprocess.CompletedProcess(args, 0)
+
+    def inspect_nix(self):
+        self.events.append(("inspect-nix", self.local))
+        if self.nix_error:
+            raise ValueError(self.nix_error)
+        return "current", "Pinned Nix available."
+
+    def ensure_nix(self):
+        self.events.append(("ensure-nix", self.local))
+        return int(bool(self.nix_error))
 
     def env(self, endpoint):
         home = self.homes[endpoint]
@@ -95,13 +167,23 @@ class SetupTests(unittest.TestCase):
     def configure(self, target, mode, bundle=None):
         self.events.append(("runtime", target, mode))
         self.assertEqual(mode, "apply")
-        self.ready_runtimes.add(self.endpoint(target))
+        endpoint = self.endpoint(target)
+        if bundle is standalone.ADOPT_VERIFIED:
+            self.assertIn(endpoint, self.ready_runtimes)
+        else:
+            self.ready_runtimes.add(endpoint)
+            if isinstance(bundle, RuntimeBundle):
+                self.installed_manifests[endpoint] = bundle.spec["manifest_sha256"]
+        self.runtime_choices.append((target, bundle, any(link.exists() for link in self.artifact_links)))
         return 0
 
     def runtime(self, target, bundle=None):
         self.events.append(("inspect-runtime", target))
         endpoint = self.endpoint(target)
-        if endpoint in self.ready_runtimes:
+        if bundle is standalone.PENDING_PORTABLE:
+            return inspect_unrealized_runtime(target, bundle)
+        if endpoint in self.ready_runtimes and (not isinstance(bundle, RuntimeBundle)
+                or self.installed_manifests.get(endpoint) == bundle.spec["manifest_sha256"]):
             return "no-change", self.runtime_fingerprints[endpoint]
         return "changes", None
 
@@ -149,6 +231,11 @@ class SetupTests(unittest.TestCase):
     def patch_boundaries(self, stack):
         # Every actual provider command, local hardware probe and SSH process must have a fixture.
         stack.enter_context(patch("subprocess.Popen", side_effect=AssertionError("unexpected process")))
+        stack.enter_context(patch("lib.setup_artifacts.NIX", self.nix))
+        stack.enter_context(patch("lib.setup_artifacts.STORE", self.store))
+        stack.enter_context(patch("subprocess.run", side_effect=self.nix_command))
+        stack.enter_context(patch("lib.setup_runtime.userland.inspect_runtime", side_effect=self.inspect_nix))
+        stack.enter_context(patch("lib.setup_runtime.userland.ensure_nix", side_effect=self.ensure_nix))
         stack.enter_context(patch("lib.transport.inspect", side_effect=self.inspect))
         stack.enter_context(patch("lib.standalone.inspect_environment", side_effect=self.runtime))
         stack.enter_context(patch("lib.standalone.configure", side_effect=self.configure))
@@ -195,6 +282,8 @@ class SetupTests(unittest.TestCase):
     def state_request(self, target, operation, **parameters):
         from lib import setup_state
         self.events.append(("state", target, operation))
+        if operation == "accept":
+            self.roots_at_acceptance.append(any(link.exists() for link in self.artifact_links))
         endpoint = self.endpoint(target)
         if target in self.denied or (operation == "accept" and target == self.fail_accept):
             raise RuntimeError("Unable to read the setup state response from the endpoint.")
@@ -225,6 +314,118 @@ class SetupTests(unittest.TestCase):
     def assisted(self, action):
         self.local = FLEET
         return self.run_cli("cluster", "join", f"--{action}", FIRST, JOIN)
+
+    def test_factory_plan_uses_offline_selection_and_apply_retains_exact_output_through_both_members(self):
+        self.artifact_visible = False
+        before = snapshot(self.root)
+        code, output = self.run_cli("setup", "--plan", "--role", "first")
+        self.assertEqual(code, 0, output)
+        self.assertIn("realize #nccl-portable on apply", output)
+        self.assertEqual(self.artifact_calls, ["eval"])
+        self.assertEqual(snapshot(self.root), before)
+        self.assertEqual(self.runtime_choices, [])
+        first = self.first()
+        self.artifact_calls.clear()
+        self.runtime_choices.clear()
+        code, output = self.request_join(first["cluster"])
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.artifact_calls, ["eval", "build"])
+        self.assertEqual([row[0] for row in self.runtime_choices], [LOCAL, LOCAL, FIRST])
+        for _, bundle, rooted in self.runtime_choices:
+            self.assertTrue(rooted)
+            self.assertEqual(bundle.library, self.package / "lib/libnccl.so.2")
+        self.assertEqual(self.roots_at_acceptance, [True, True])
+        self.assertTrue(all(not link.exists() for link in self.artifact_links))
+        self.artifact_calls.clear()
+        code, output = self.run_cli("setup", "--plan")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Join plan: no-change", output)
+        self.assertEqual(self.artifact_calls, ["eval"])
+
+    def test_explicit_bytes_override_flake_then_default_detects_release_drift(self):
+        explicit = self.root / "explicit"
+        self.make_bundle(explicit, b"explicit selected bytes")
+        code, output = self.run_cli("setup", "--apply", "--role", "standalone", "--runtime-bundle", str(explicit))
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.artifact_calls, [])
+        target, bundle, rooted = self.runtime_choices[-1]
+        self.assertEqual((target, bundle.library, rooted), (LOCAL, explicit / "lib/libnccl.so.2", False))
+        code, output = self.run_cli("setup", "--plan")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Local setup plan: changes", output)
+        self.fail_build = True
+        before = dict(self.installed_manifests)
+        code, output = self.run_cli("setup", "--apply")
+        self.assertEqual(code, 1, output)
+        self.assertIn("Could not realize and validate #nccl-portable", output)
+        self.assertFalse(self.state(FIRST)["ready"])
+        self.assertEqual(self.installed_manifests, before)
+        self.assertEqual(len(self.runtime_choices), 1)
+        self.fail_build = False
+        code, output = self.run_cli("setup", "--apply")
+        self.assertEqual(code, 0, output)
+        self.assertNotEqual(self.installed_manifests, before)
+        self.assertTrue(self.state(FIRST)["ready"])
+
+    def test_changed_output_between_preview_and_activation_holds_without_fallback(self):
+        self.refresh_build = True
+        code, output = self.run_cli("setup", "--apply", "--role", "standalone")
+        self.assertEqual(code, 1, output)
+        self.assertIn("changed since preview", output)
+        self.assertEqual(self.runtime_choices, [])
+        self.assertFalse(self.state(FIRST)["ready"])
+        self.assertFalse(self.artifact_links[-1].exists())
+
+    def test_cluster_only_mixed_pair_acquires_only_the_missing_runtime(self):
+        self.ready_runtimes.add(FIRST)
+        self.nix_error = "unsupported existing Nix"
+        code, output = self.run_cli("setup", "--cluster-only", "--apply", "--role", "first")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.artifact_calls, [])
+        self.assertFalse(any(e[0] in ("inspect-nix", "ensure-nix") for e in self.events))
+        self.local = JOIN
+        args = ("--role", "join", "--peer", FIRST, "--cluster", self.state(FIRST)["cluster"], "--cluster-only")
+        code, output = self.run_cli("setup", "--plan", *args)
+        self.assertEqual(code, 1, output)
+        self.assertIn("--runtime-bundle", output)
+        self.assertEqual(self.artifact_calls, [])
+        self.nix_error = None
+        self.runtime_choices.clear()
+        code, output = self.run_cli("setup", "--apply", *args)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.artifact_calls, ["eval", "build"])
+        self.assertIn(("ensure-nix", JOIN), self.events)
+        for peer, bundle, rooted in self.runtime_choices:
+            self.assertTrue(rooted)
+            if peer == FIRST:
+                self.assertIs(bundle, standalone.ADOPT_VERIFIED)
+            else:
+                self.assertIsInstance(bundle, RuntimeBundle)
+        self.assertEqual(self.state(FIRST)["proof"], self.state(JOIN)["proof"])
+        self.artifact_calls.clear()
+        self.events.clear()
+        code, output = self.run_cli("setup", "--cluster-only", "--plan")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Join plan: no-change", output)
+        self.assertEqual(self.artifact_calls, [])
+        self.assertFalse(any(e[0] in ("inspect-nix", "ensure-nix") for e in self.events))
+
+    def test_missing_peer_runtime_with_cable_down_does_not_bootstrap_the_joining_spark(self):
+        self.ready_runtimes.update((FIRST, JOIN))
+        code, output = self.run_cli("setup", "--cluster-only", "--apply", "--role", "first")
+        self.assertEqual(code, 0, output)
+        self.ready_runtimes.remove(FIRST)
+        for facts in self.facts.values():
+            for row in facts["interfaces"]:
+                row["carrier"] = False
+        self.local = JOIN
+        code, output = self.run_cli("setup", "--cluster-only", "--apply", "--role", "join", "--peer", FIRST,
+                                    "--cluster", self.state(FIRST)["cluster"])
+        self.assertEqual(code, 1, output)
+        self.assertIn("disconnected", output)
+        self.assertEqual(self.artifact_calls, [])
+        self.assertFalse(any(e[0] in ("inspect-nix", "ensure-nix") for e in self.events))
+        self.assertIsNone(self.state(JOIN)["proof"])
 
     def test_first_plan_on_a_prepared_runtime_leaves_pristine_node_untouched(self):
         self.ready_runtimes.add(FIRST)

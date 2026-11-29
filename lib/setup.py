@@ -1,5 +1,7 @@
 """Guide a Spark through local setup and verify a declared two-node membership."""
 
+from contextlib import ExitStack
+from functools import cache, partial
 from pathlib import Path
 import uuid
 
@@ -21,7 +23,8 @@ def add_parser(commands, destination):
     setup.add_argument("--cluster", help="new cluster name or the existing cluster's handoff")
     setup.add_argument("--peer", type=destination, help="permitted USER@DNS of the first Spark for joining")
     setup.add_argument("--port", type=int, choices=(0, 1), help="QSFP socket on both Sparks (default 0)")
-    setup.add_argument("--runtime-bundle", type=Path, metavar="DIR")
+    setup.add_argument("--runtime-bundle", type=Path, metavar="DIR",
+                       help="use this trusted ARM64 NCCL bundle in place of the release’s #nccl-portable output")
 
 
 def add_assisted(commands, destination):
@@ -161,7 +164,7 @@ def member_receipt(peers, states):
     return record
 
 
-def join_pair(first_peer, join_peer, action, program, bundle, proposed=None):
+def join_pair(first_peer, join_peer, action, program, bundle=None, proposed=None, *, runtime=None):
     # Direct setup executes rank zero on this Spark. Fleet-assisted setup preserves the explicit argument order.
     direct = join_peer == LOCAL
     peers = [join_peer, first_peer] if direct else [first_peer, join_peer]
@@ -207,6 +210,9 @@ def join_pair(first_peer, join_peer, action, program, bundle, proposed=None):
         raise ValueError("Complete the joining Spark's local management and GPU checks before recording a pair")
     outcome = {}
     receipt = member_receipt([first_peer, join_peer], [first, joining]) if action == "plan" else None
+    if runtime is not None:
+        # Apply selects the runtime only after commissioning accepts the live fabric.
+        bundle = cache(partial(runtime.for_peer, apply=action == "apply"))
     rc = commission.handle_pair(peers, nodes, port, action, program, False, True, bundle, outcome, receipt or {})
     if action == "plan":
         config = outcome.get("configuration", "insufficient")
@@ -299,6 +305,13 @@ def run(args):
         bundle = read_bundle(args.runtime_bundle)
     if getattr(args, "assisted", False):
         return join_pair(*args.peers, args.action, program, bundle)
+    from .setup_runtime import SetupRuntime
+    with ExitStack() as stack:
+        runtime = SetupRuntime(stack, bundle, args.cluster_only)
+        return run_local(args, program, runtime)
+
+
+def run_local(args, program, runtime):
     from . import setup_providers
     saved = setup_state.read()
     role = role_selection(args, saved)
@@ -328,29 +341,29 @@ def run(args):
     stage = setup_providers.plan(role, cluster_only=cluster_only)
     if stage not in ("no-change", "changes", "insufficient"):
         raise ValueError("The local baseline provider returned an unknown plan")
-    commission.handle_standalone(node, "plan", bundle)
-    runtime = node["environment_status"]
+    commission.handle_standalone(node, "plan", runtime.for_peer(LOCAL, apply=False))
     scope_ready = local_ready(node, saved) and (cluster_only or saved["ready_scope"] == "full")
-    states = [stage, runtime, "no-change" if saved == proposed and scope_ready else "changes"]
+    states = [stage, node["environment_status"], "no-change" if saved == proposed and scope_ready else "changes"]
     overall = "insufficient" if "insufficient" in states else "changes" if "changes" in states else "no-change"
     print("Local setup plan:", overall)
     if args.action == "plan":
         if role == "join":
-            return join_pair(contact, LOCAL, "plan", program, bundle, proposed) or int(overall == "insufficient")
+            pair = join_pair(contact, LOCAL, "plan", program, proposed=proposed, runtime=runtime)
+            return pair or int(overall == "insufficient")
         if role == "first" and overall == "no-change":
             handoff(saved)
         return int(overall == "insufficient")
     if args.action is None:
         if role == "join":
-            join_pair(contact, LOCAL, "plan", program, bundle, proposed)
+            join_pair(contact, LOCAL, "plan", program, proposed=proposed, runtime=runtime)
         if input("Apply the local setup plan? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Setup stopped after preview.")
             return 0
     with setup_state.local_apply_lock():
-        return apply_local(node, fields, proposed, contact, program, bundle, cluster_only=cluster_only)
+        return apply_local(node, fields, proposed, contact, program, runtime, cluster_only=cluster_only)
 
 
-def apply_local(node, fields, proposed, contact, program, bundle, *, cluster_only=False):
+def apply_local(node, fields, proposed, contact, program, runtime, *, cluster_only=False):
     from . import setup_providers
     role = proposed["role"]
     fields["cluster"] = proposed["cluster"]
@@ -359,6 +372,7 @@ def apply_local(node, fields, proposed, contact, program, bundle, *, cluster_onl
     if setup_providers.apply(role, cluster_only=cluster_only):
         print("Local setup incomplete. Rerun setup after completing the reported provider step.")
         return 1
+    bundle = runtime.for_peer(LOCAL, apply=True)
     if commission.handle_standalone(node, "apply", bundle):
         return 1
     if not commission.inspect_environments([node], bundle):
@@ -375,7 +389,7 @@ def apply_local(node, fields, proposed, contact, program, bundle, *, cluster_onl
     if role == "first":
         handoff(ready)
     elif role == "join":
-        return join_pair(contact, LOCAL, "apply", program, bundle, ready)
+        return join_pair(contact, LOCAL, "apply", program, proposed=ready, runtime=runtime)
     else:
         print("Standalone Spark ready.")
     return 0

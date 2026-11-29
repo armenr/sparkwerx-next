@@ -152,7 +152,7 @@ def install_bundle(env, bundle, stream):
         check_runtime(env)
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"The bundle could not load NCCL {VERSION} on this host. Check the loader error above "
-                           "and rebuild for the DGX OS glibc/CUDA ABI. To use the default runtime, omit --runtime-bundle.") from exc
+                           "and rebuild the release bundle for the DGX OS glibc/CUDA ABI.") from exc
     receipt = {"recipe": BUNDLE_RECIPE, "source_revision": REVISION, "source_sha256": ARCHIVE_SHA256,
                **{key: bundle[key] for key in ("manifest_sha256", "library_sha256", "license_sha256")}}
     (env / "sparkwerx.json").write_text(json.dumps(receipt, indent=2) + "\n")
@@ -161,9 +161,9 @@ def install_bundle(env, bundle, stream):
 def configure(mode, bundle=None):
     prerequisites()
     fingerprint = verified_fingerprint(current_release(), bundle)
-    if fingerprint is None and not bundle:
+    if fingerprint is None and not bundle and mode != "adoption-status":
         build_prerequisites()
-    if mode == "status":
+    if mode in ("status", "adoption-status"):
         print(json.dumps({"status": "no-change" if fingerprint else "changes",
                           "fingerprint": fingerprint}))
         return
@@ -202,8 +202,8 @@ def configure(mode, bundle=None):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["plan"], ["apply"], ["status"]):
-        sys.exit("Expected plan, apply or status.")
+    if sys.argv[1:] not in (["plan"], ["apply"], ["status"], ["adoption-status"]):
+        sys.exit("Expected plan, apply, status or adoption-status.")
     try:
         configure(sys.argv[1], globals().get("BUNDLE"))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, tarfile.TarError) as error:

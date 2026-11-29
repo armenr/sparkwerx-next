@@ -62,7 +62,7 @@ Verify each new enrollment against the console's **assigned DNS name, new stable
 
 ### Restore the pilot's recorded role
 
-Use **one** row. `FIRST_LOGIN` and `JOIN_LOGIN` below mean the verified *current* logins in role order. `CLUSTER_UUID`, `HANDOFF` and `PORT` come from the pre-wipe private record. For the commands below, omit `--runtime-bundle "$NCCL_BUNDLE"` only if the accepted deployment used the factory source-build path.
+Use **one** row. `FIRST_LOGIN` and `JOIN_LOGIN` below mean the verified *current* logins in role order. `CLUSTER_UUID`, `HANDOFF` and `PORT` come from the pre-wipe private record. The examples select the accepted portable build explicitly. For local `setup`, omitting `--runtime-bundle "$NCCL_BUNDLE"` selects the pinned checkout’s `#nccl-portable`. The workstation-assisted join can use the verified runtimes already installed by local setup.
 
 | Pilot's pre-wipe role | On the recovered pilot | Where to complete the proof |
 | --- | --- | --- |

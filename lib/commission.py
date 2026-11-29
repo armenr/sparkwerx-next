@@ -153,7 +153,7 @@ def configure_nodes(peers, action, bundle=None):
     from lib.standalone import configure
     for peer in peers:
         print(f"Node environment: {peer}", flush=True)
-        status = configure(peer, action, bundle)
+        status = configure(peer, action, bundle(peer) if callable(bundle) else bundle)
         if status:
             return status
     return 0
@@ -163,7 +163,8 @@ def inspect_environments(nodes, bundle=None):
     from lib.standalone import inspect_environment
     for node in nodes:
         print(f"Node environment: {node['peer']}", flush=True)
-        status, fingerprint = inspect_environment(node["peer"], bundle)
+        peer = node["peer"]
+        status, fingerprint = inspect_environment(peer, bundle(peer) if callable(bundle) else bundle)
         if status == "no-change" and not re.fullmatch(r"[a-f0-9]{64}", fingerprint or ""):
             status = "insufficient"
         node["environment_status"] = status

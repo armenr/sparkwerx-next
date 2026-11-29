@@ -14,6 +14,10 @@ STORE = Path("/nix/store")
 OUTPUT = re.compile(r"[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+")
 
 
+class OfflineSelectionUnavailable(ValueError):
+    """The locked inputs could not be evaluated without fetching them."""
+
+
 def reference(name):
     if not re.fullmatch(r"[a-z][a-z0-9-]*", name):
         raise ValueError("Invalid SparkWerx package name.")
@@ -36,8 +40,8 @@ def selected(name):
         capture_output=True, text=True,
     )
     if result.returncode:
-        raise ValueError(f"Cannot evaluate {name} with the locked inputs available offline. "
-                         "Apply from this checkout to fetch the locked inputs.")
+        raise OfflineSelectionUnavailable(f"Cannot evaluate {name} with the locked inputs available offline. "
+                                          "Apply from this checkout to fetch the locked inputs.")
     path = store_output(Path(result.stdout.strip()))
     return path if path.is_dir() else None
 

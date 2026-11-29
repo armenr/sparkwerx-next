@@ -53,7 +53,7 @@ For a cabled pair, pass both destinations. Pair apply installs the selected runt
 
 The workstation checks the release manifest, ARM64 library and SHA-256. Plan compares the selected bundle with each installed runtime. On apply, each Spark that needs the bundle receives the library and license over its existing SSH connection. It verifies the transferred files, loads the library and checks its NCCL version before switching the active venv. The target uses its factory CUDA installation and can install the bundle without a compiler. [Existing-pair hardware result](qualification.md#one-portable-nccl-build-on-both-sparks)
 
-For local standalone setup, place the bundle on the Spark and set `NCCL_BUNDLE` in the Spark's shell. From the local checkout, run `./sparkwerx setup --plan --role standalone --runtime-bundle "$NCCL_BUNDLE"`, then use `--apply` in place of `--plan` to apply the full standalone baseline.
+On the Spark, `./sparkwerx setup --plan --role standalone` selects this checkout’s `#nccl-portable` automatically. Repeat with `--apply` to realize and verify it. To supply a bundle from another trusted builder, pass `--runtime-bundle "$NCCL_BUNDLE"` on plan and apply. The lower-level workstation `onboard` command accepts a verified current venv and uses the pinned factory compiler recipe when a runtime is missing and no bundle was supplied.
 
 ## Inspect a pair
 

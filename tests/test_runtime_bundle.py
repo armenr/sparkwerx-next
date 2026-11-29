@@ -48,7 +48,7 @@ class RuntimeBundleTests(unittest.TestCase):
             from pathlib import Path
             assert len(sys.argv) == 4 and sys.argv[1] == "ssh"
             peer, command = sys.argv[2:]
-            assert command in ("python3 - status", {shlex.join(["python3", "-I", "-c", BUNDLE_LOADER, "apply"])!r})
+            assert command in ("python3 - adoption-status", "python3 - status", {shlex.join(["python3", "-I", "-c", BUNDLE_LOADER, "apply"])!r})
             os.environ["FIXTURE_PEER"] = peer.split("@")[0]
             argv = shlex.split(command)
             os.execv(sys.executable, [sys.executable, *argv[1:]])
@@ -125,6 +125,20 @@ class RuntimeBundleTests(unittest.TestCase):
         self.assertEqual(self.run_cli("--apply", SIBLING)[0], 0)
         self.assertEqual(self.run_cli("--plan", PILOT, bundle=False)[0], 0)
         self.assertEqual(self.uploads.read_text().splitlines(), ["ada", "sam"])
+
+    def test_adoption_observes_verified_bytes_and_never_builds_a_missing_runtime(self):
+        choice = standalone.ADOPT_VERIFIED
+        self.assertEqual(standalone.inspect_environment(PILOT, choice), ("changes", None))
+        self.assertNotEqual(standalone.configure(PILOT, "apply", choice), 0)
+        self.assertFalse((self.root / "ada").exists())
+        self.assertEqual(self.run_cli("--apply", PILOT)[0], 0)
+        self.assertEqual(standalone.inspect_environment(PILOT, choice)[0], "no-change")
+        self.assertEqual(standalone.configure(PILOT, "apply", choice), 0)
+        current = (self.root / "ada/current").resolve(strict=True)
+        (current / "lib/libnccl.so.2").write_bytes(b"drifted")
+        self.assertNotEqual(standalone.configure(PILOT, "apply", choice), 0)
+        self.assertEqual((self.root / "ada/current").resolve(strict=True), current)
+        self.assertEqual(self.uploads.read_text().splitlines(), ["ada"])
 
     def test_local_activation_and_receipt_do_not_launch_ssh(self):
         (self.root / "tailscale").unlink()
