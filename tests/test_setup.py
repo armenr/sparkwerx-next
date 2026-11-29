@@ -64,6 +64,7 @@ class SetupTests(unittest.TestCase):
         self.local = FIRST
         self.on_spark = True
         self.denied = set()
+        self.aliases = {}
         self.fail_collective = False
         self.fail_gpu = False
         self.fail_accept = None
@@ -80,7 +81,7 @@ class SetupTests(unittest.TestCase):
                 "LOGNAME": endpoint.split("@")[0]}
 
     def endpoint(self, target):
-        return self.local if target == LOCAL else target
+        return self.local if target == LOCAL else self.aliases.get(target, target)
 
     def inspect(self, target, _program, port=None, existing=False):
         self.events.append(("inspect", target))
@@ -88,8 +89,7 @@ class SetupTests(unittest.TestCase):
         if target in self.denied:
             return None, "SSH inspection failed; check peer access and remote Python 3"
         facts = deepcopy(self.facts[endpoint])
-        if target == LOCAL:
-            facts["account"] = pwd.getpwuid(os.geteuid()).pw_name
+        facts["account"] = pwd.getpwuid(os.geteuid()).pw_name if target == LOCAL else target.split("@")[0]
         return facts, None
 
     def configure(self, target, mode, bundle=None):
@@ -478,6 +478,60 @@ class SetupTests(unittest.TestCase):
         changed["qualified_at"] = "2000-01-01T00:00:00+00:00"
         receipt.write_text(json.dumps(changed))
         self.assertEqual(self.membership(FIRST)["mode"], "unknown")
+
+    def test_new_first_login_is_committed_only_after_qualifying_the_original_pair(self):
+        first = self.stage_assisted_join()
+        code, output = self.assisted("apply")
+        self.assertEqual(code, 0, output)
+        previous = self.state(JOIN)
+        self.assertEqual(previous["peer"], FIRST)
+        self.assertEqual(previous["partner"], first["gpu"])
+
+        self.local = FIRST
+        code, output = self.run_cli("setup", "--plan")
+        self.assertEqual(code, 0, output)
+        self.assertIn(first["cluster"], output)
+
+        self.local = JOIN
+        replacement = "operator@renamed-first.example.test"
+        self.denied.add(FIRST)
+        self.aliases[replacement] = JOIN
+        self.events.clear()
+        code, _ = self.run_cli("setup", "--apply", "--peer", replacement)
+        self.assertNotEqual(code, 0)
+        self.assertIn(("inspect", replacement), self.events)
+        self.assertNotIn(("qualify", (LOCAL, replacement)), self.events)
+        self.assertEqual(self.state(JOIN)["peer"], FIRST)
+
+        self.aliases[replacement] = FIRST
+        self.fail_collective = True
+        code, _ = self.run_cli("setup", "--apply", "--peer", replacement)
+        self.assertNotEqual(code, 0)
+        self.assertIn(("qualify", (LOCAL, replacement)), self.events)
+        self.assertEqual(self.state(JOIN)["peer"], FIRST)
+        self.assertEqual(self.state(JOIN)["proof"], previous["proof"])
+
+        self.events.clear()
+        self.fail_collective = False
+        code, output = self.run_cli("setup", "--apply", "--peer", replacement)
+        self.assertEqual(code, 0, output)
+        self.assertIn(("qualify", (LOCAL, replacement)), self.events)
+        moved = self.state(JOIN)
+        self.assertEqual((moved["peer"], moved["cluster"], moved["partner"]),
+                         (replacement, previous["cluster"], previous["partner"]))
+        self.assertEqual(moved["proof"], self.state(FIRST)["proof"])
+        self.assertIsNone(self.state(FIRST)["peer"])
+
+        # The fleet command can supply a working login independently of the joining Spark's saved login.
+        self.local = FLEET
+        self.denied = {replacement}
+        self.events.clear()
+        code, output = self.assisted("apply")
+        self.assertEqual(code, 0, output)
+        self.assertIn(("qualify", (FIRST, JOIN)), self.events)
+        self.assertNotIn(("inspect", replacement), self.events)
+        self.assertEqual(self.state(JOIN)["peer"], FIRST)
+        self.assertEqual(self.state(JOIN)["proof"], self.state(FIRST)["proof"])
 
     def test_join_handoff_rejects_first_gpu_mismatch(self):
         first = self.first()
