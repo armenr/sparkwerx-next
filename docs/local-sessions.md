@@ -21,7 +21,7 @@ sudo -H "$operator" sessions register "$bundle"
 "$operator" sessions status
 ```
 
-Registration publishes the two `.desktop` entries to `/usr/share/wayland-sessions` and the corresponding per-desktop portal preferences, implementation descriptors and user D-Bus activation files. A single selected package link controls the version used by all entries. The registrar checks existing files before modifying them and keeps package generations rooted for active sessions and rollback. A collision identifies an existing owner for investigation. Preferences use the compositor-specific screen-sharing portal and Luciole's file chooser with Ubuntu GTK fallback. The host's GDM, GNOME and vendor portal configuration stay available.
+Registration publishes the two `.desktop` entries to `/usr/share/wayland-sessions` and the corresponding per-desktop portal preferences, implementation descriptors and user D-Bus activation files. A single selected package link controls the version used by all entries. The bundle also pins its complete optional greeter under `share/sparkwerx/greeter-bundle`. GDM remains selected until a separate greeter trial. The registrar checks existing files before modifying them and keeps package generations rooted for active sessions and rollback. A collision identifies an existing owner for investigation. Preferences use the compositor-specific screen-sharing portal and Luciole's file chooser with Ubuntu GTK fallback. The host's GDM, GNOME and vendor portal configuration stay available.
 
 Save your work and log out. At GDM choose the account, open its session selector, and select the desired entry before authenticating. GDM can cache the list in its current greeter process. If an eligible session does not appear in a new login screen, inspect `sessions status` for the effective Wayland policy and refresh GDM during a planned console maintenance window. GDM may remember your last choice. Select Ubuntu again at login to return to GNOME.
 
@@ -46,7 +46,7 @@ Build the new `.#local-sessions` result and repeat `sessions plan` and `sessions
 GDM is the default manager and can start both sessions. Test those choices, GNOME and a working console recovery before trying a different login manager. The native Noctalia Greeter runs under a locked system identity. The greetd daemon and the Noctalia lock-screen helper use Ubuntu's host loader and native PAM stack. This keeps the login policy and authentication modules consistent with the factory OS.
 
 ```sh
-greeter="$(nix build --no-link --print-out-paths .#session-greeter)"
+greeter="$(readlink -f "$bundle/share/sparkwerx/greeter-bundle")"
 "$operator" sessions greeter plan --bundle "$greeter"
 ```
 

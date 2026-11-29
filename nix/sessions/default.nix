@@ -27,6 +27,7 @@ let
     portal
     pamHelper
     ;
+  greeterBundle = pkgs.callPackage ./greeter.nix { noctaliaGreeter = packages.greeter; };
   programs = [
     shell
     files
@@ -73,7 +74,7 @@ runCommand "sparkwerx-local-sessions"
       python3
       desktop-file-utils
     ];
-    passthru = { inherit packages renderer; };
+    passthru = { inherit packages renderer greeterBundle; };
   }
   ''
     share="$out/share"; code="$share/sparkwerx/sessions"; config="$share/sparkwerx"
@@ -82,6 +83,7 @@ runCommand "sparkwerx-local-sessions"
     cp ${../../sessions/runtime.py} "$code/runtime.py"
     cp ${../../sessions/graphics.py} "$code/graphics.py"
     cp ${manifest} "$code/tools.json"
+    ln -s ${greeterBundle} "$share/sparkwerx/greeter-bundle"
     ln -s ${renderer}/bin/sparkwerx-egl-check "$out/libexec/sparkwerx-egl-check"
     for tool in ${shell}/bin/noctalia ${files}/bin/luciole ${compositor}/bin/umbriel \
         ${pamHelper}/bin/noctalia-pam-helper ${hyprland}/bin/start-hyprland \
