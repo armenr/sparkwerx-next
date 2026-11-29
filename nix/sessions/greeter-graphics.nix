@@ -9,6 +9,7 @@
 runCommand "sparkwerx-greeter-graphics" { } ''
   mkdir -p "$out/bin" "$out/share/sparkwerx/sessions"
   code="$out/share/sparkwerx/sessions"
+  cp ${../../sessions/__init__.py} "$code/__init__.py"
   cp ${../../sessions/graphics.py} "$code/graphics.py"
   cp ${../../sessions/runtime.py} "$code/runtime.py"
   cp ${../../sessions/greeter_graphics.py} "$code/greeter_graphics.py"

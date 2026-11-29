@@ -111,6 +111,68 @@ def read_ini(text):
     return options
 
 
+def session_route(gdm):
+    """Choose the next check or optional trial from observed local facts."""
+    activity = gdm["activeState"]
+    custom = gdm.get("customConfig", {})
+    runtime = [gdm.get(key, {}) for key in ("gdmRuntimeConfig", "gdm3RuntimeConfig")]
+    overrides = {config.get("waylandEnable") for config in runtime} - {
+        None,
+        "unspecified",
+    }
+    # GDM reads its runtime setting before custom.conf. Two disagreeing
+    # runtime paths and unreadable overrides need a local check.
+    if {"true", "false"} <= overrides:
+        policy = "conflict"
+    elif "unknown" in overrides:
+        policy = "unknown"
+    else:
+        policy = next(iter(overrides), custom.get("waylandEnable"))
+    preferences = {
+        config.get("preferredDisplayServer") for config in (custom, *runtime)
+    }
+    reasons = list(gdm.get("observedWaylandBlockers", ()))
+    if overrides == {"true"} and custom.get("waylandEnable") == "false":
+        reasons = [
+            reason
+            for reason in reasons
+            if reason != "gdm-custom-config-disables-wayland"
+        ]
+        reasons.append("gdm-runtime-enables-wayland")
+    if gdm.get("nvidiaDrmModeset") is None:
+        reasons.append("nvidia-drm-modeset-unverified")
+    if "xorg" in preferences:
+        reasons.append("gdm-prefers-xorg")
+    if "legacy-xorg" in preferences:
+        reasons.append("gdm-prefers-legacy-xorg")
+    if policy == "unknown":
+        reasons.append("gdm-wayland-policy-unverified")
+
+    if activity in ("inactive", "failed", "not-found"):
+        action = "recover-factory-gdm"
+        reasons.insert(0, f"gdm-{activity}")
+    elif activity != "active":
+        action = "inspect-gdm"
+        reasons.insert(0, f"gdm-{activity}")
+    elif gdm.get("nvidiaDrmModeset") == "N" or gdm.get("xwaylandExecutable") is False:
+        action = "resolve-wayland-prerequisites"
+    elif policy == "conflict":
+        action = "inspect-gdm"
+        reasons.insert(0, "gdm-wayland-policy-conflict")
+    elif policy == "false":
+        action = "offer-guarded-greetd"
+        reasons.extend(
+            ("native-gdm-fallback-required", "guarded-greetd-login-unverified")
+        )
+    elif policy == "unknown":
+        action = "inspect-gdm"
+    else:
+        action = "verify-at-gdm"
+
+    reasons.append("live-gdm-selector-unverified")
+    return {"action": action, "reasons": reasons}
+
+
 def sync_directory(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -555,7 +617,7 @@ class Host:
             )
             if observed
         ]
-        return {
+        evidence = {
             "activeState": self.gdm_activity(),
             "customConfig": static,
             "gdmRuntimeConfig": runtime,
@@ -564,8 +626,13 @@ class Host:
             "xwaylandExecutable": xwayland,
             "observedWaylandBlockers": blockers,
             "liveMenuVerified": False,
-            "policy": "Ubuntu GDM settings and runtime NVIDIA policy determine Wayland eligibility.",
+            "policy": (
+                "Registered entries describe files on disk. The live selector and "
+                "an optional guarded greetd login each need physical console verification."
+            ),
         }
+        evidence["sessionRoute"] = session_route(evidence)
+        return evidence
 
 
 def new_record():
@@ -1049,6 +1116,8 @@ def main(argv=None):
             findings, "platform-unverified", "/usr/sbin/gdm3", host.platform
         )
         if platform is UNREADABLE:
+            gdm = {"activeState": "unknown", "liveMenuVerified": False}
+            gdm["sessionRoute"] = session_route(gdm)
             result = {
                 "schemaVersion": 1,
                 "status": "unverified",
@@ -1061,7 +1130,7 @@ def main(argv=None):
                 "findings": findings,
                 **publication_paths(),
                 "factoryEntries": [],
-                "gdm": {"activeState": "unknown", "liveMenuVerified": False},
+                "gdm": gdm,
             }
             if options.action == "plan":
                 result.update(action="blocked", candidate=None, gcRoot=None)

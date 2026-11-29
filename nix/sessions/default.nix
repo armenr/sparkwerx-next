@@ -80,6 +80,7 @@ runCommand "sparkwerx-local-sessions"
     share="$out/share"; code="$share/sparkwerx/sessions"; config="$share/sparkwerx"
     mkdir -p "$out/bin" "$out/libexec" "$code" "$share/wayland-sessions" \
       "$share/xdg-desktop-portal/portals" "$share/dbus-1/services"
+    cp ${../../sessions/__init__.py} "$code/__init__.py"
     cp ${../../sessions/runtime.py} "$code/runtime.py"
     cp ${../../sessions/graphics.py} "$code/graphics.py"
     cp ${manifest} "$code/tools.json"

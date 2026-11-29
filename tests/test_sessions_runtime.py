@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sessions import cli, graphics, runtime
+from sessions import cli, graphics, greeter, runtime
 
 
 class RuntimeTest(unittest.TestCase):
@@ -129,6 +129,14 @@ class RuntimeTest(unittest.TestCase):
                 runtime, "run", return_value=base + "Remote=no\nType=wayland"
             ):
                 self.assertEqual(runtime.login_session()["Seat"], "seat0")
+            for service in (greeter.USER_PAM, greeter.GREETER_PAM):
+                facts = base.replace("gdm-password", service) + "Remote=no\nType=wayland"
+                with patch.object(runtime, "run", return_value=facts):
+                    if service == greeter.USER_PAM:
+                        self.assertEqual(runtime.login_session()["Service"], service)
+                    else:
+                        with self.assertRaises(graphics.SessionError):
+                            runtime.login_session()
             for extra in ("Remote=yes\nType=wayland", "Remote=no\nType=tty"):
                 with (
                     patch.object(runtime, "run", return_value=base + extra),

@@ -19,6 +19,7 @@ import time
 import uuid
 import zipfile
 
+from . import GREETD_USER_PAM as USER_PAM
 from .lock import host_lock
 
 
@@ -35,7 +36,6 @@ STORE = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+-]+")
 SESSION_ID = re.compile(r"[A-Za-z0-9]{1,24}")
 COMPOSITOR = re.compile(STORE.pattern + r"/bin/(Hyprland|\.Hyprland-wrapped|umbriel|\.umbriel-wrapped)")
 USER = "sparkwerx-greeter"
-USER_PAM = "sparkwerx-greetd"
 GREETER_PAM = "sparkwerx-greetd-greeter"
 HOME = Path("/var/lib/noctalia-greeter")
 SUPPORTED = ("ubuntu.desktop", "sparkwerx-hyprland.desktop", "sparkwerx-noctalia.desktop")
@@ -109,8 +109,7 @@ def worker_payload():
     buffer = BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("__main__.py", "from sessions.greeter import main\nraise SystemExit(main())\n")
-        archive.writestr("sessions/__init__.py", "")
-        for name in ("greeter", "lock"):
+        for name in ("__init__", "greeter", "lock"):
             archive.writestr(f"sessions/{name}.py", Path(__file__).with_name(name + ".py").read_bytes())
     return buffer.getvalue()
 
