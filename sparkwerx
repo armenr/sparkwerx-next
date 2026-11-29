@@ -45,6 +45,9 @@ def add_onboard(commands):
 
 
 def main():
+    if sys.argv[1:2] == ["sessions"]:
+        from sessions.cli import main as sessions
+        return sessions(sys.argv[2:])
     if sys.argv[1:2] == ["audit"]:
         from lib.dependency_audit import main as audit
         return audit(sys.argv[2:])
@@ -57,6 +60,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("management", help="inspect or enable Tailscale on this Spark")
+    commands.add_parser("sessions", help="inspect and register native graphical logins")
     commands.add_parser("userland", help="manage the local Nix runtime and user environment")
     commands.add_parser("audit", help="compare release pins with upstream or show the offline inventory")
     add_onboard(commands)

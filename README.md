@@ -1,6 +1,14 @@
 # SparkWerx
 
-SparkWerx sets up NVIDIA DGX Sparks and administers them as a fleet. Its intended first-run experience starts with a clone **on the Spark**. The owner chooses a standalone installation, the first member of a new cluster, or an additional member of an existing cluster. The wizard should install or adopt the managed baseline, guide Tailscale enrollment, and verify the chosen role. This local wizard is in design. [Operator journeys](docs/operator-journeys.md) · [Managed software inventory](docs/software-inventory.md)
+SparkWerx sets up a standalone NVIDIA DGX Spark or a directly connected pair. After NVIDIA first boot, clone this repository **on the Spark**, sign in as the account that will use it, and run the wizard.
+
+```sh
+git clone https://github.com/armenr/sparkwerx-next.git
+cd sparkwerx-next
+./sparkwerx
+```
+
+Choose **standalone**, **first cluster member**, or **join an existing cluster**. You can preview a role without applying changes, for example with `./sparkwerx setup --plan --role standalone`. The first member gives you a cluster ID and login to use on the joining Spark. A joint GPU test verifies the cable before SparkWerx records the pair. The factory recovery rehearsal and physical graphical logins are tracked separately. [Operator journeys](docs/operator-journeys.md) · [Managed software inventory](docs/software-inventory.md)
 
 **Remote fleet administration is also supported.** From a checkout on your Mac or Linux workstation, use Nix and your existing Tailscale login. The following workflow is implemented and hardware-tested. Supply one destination for a standalone Spark or both destinations for a pair. [Onboarding guide](docs/cluster-onboarding.md)
 
@@ -68,7 +76,7 @@ On November 29 the official [Nix download](https://nixos.org/download/) listed 2
 
 ## Collaboration
 
-The [team and delivery plan](docs/delivery-proposal.md) maps milestones, peer responsibilities and documentation handoffs.
+The team and delivery plan maps milestones, peer responsibilities and documentation handoffs. The development guide covers the locked toolchain, checks and release process. [Delivery plan](docs/delivery-proposal.md) · [Development guide](docs/development.md)
 
 Both agent discovery paths point to one Git submodule pinned to a reviewed private Elev8 SKILLS revision. A contributor with repository access can initialize it from a fresh clone:
 

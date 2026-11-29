@@ -23,6 +23,7 @@
           builtins.elem (lib.getName p) [ "chatgpt" "claude-code" "claude-desktop" ];
       };
       desktops = userPackages.callPackage ./nix/assistants/desktops.nix { };
+      localSessions = userPackages.callPackage ./nix/sessions { };
       assistantPackages = {
         inherit (desktops) chatgpt claude-desktop;
         codex = userPackages.callPackage ./nix/assistants/codex.nix { };
@@ -45,6 +46,9 @@
     assert release.schemaVersion == 1;
     {
       lib = { inherit mkUserEnvironment; };
+      devShells = eachSystem (system: {
+        default = nixpkgs.legacyPackages.${system}.callPackage ./nix/devtools.nix { };
+      });
       packages = eachSystem (system: rec {
         sparkwerx = operatorFor system;
         default = sparkwerx;
@@ -54,6 +58,8 @@
         nccl-portable = ncclPortable;
         inherit (assistantPackages) codex claude-code chatgpt claude-desktop;
         desktop-policy = desktops.chatgpt.policyManager;
+        local-sessions = localSessions;
+        session-greeter = localSessions.greeterBundle;
         user-environment = (mkUserEnvironment { }).package;
       });
 
