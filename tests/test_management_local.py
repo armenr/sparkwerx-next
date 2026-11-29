@@ -131,19 +131,27 @@ class ManagementPlanTests(unittest.TestCase):
         self.assertIn("systemctl cat tailscaled.service", state["message"])
         self.run.assert_not_called()
 
-    def ssh_worker(self):
+    def process(self, path, parent, uid, group, argv):
+        path.mkdir(exist_ok=True, parents=True)
+        (path / "cgroup").write_text("0::" + group + "\n")
+        (path / "status").write_text(f"PPid:\t{parent}\nUid:\t" + "\t".join([str(uid)] * 4) + "\n")
+        (path / "stat").write_text(f"{path.name} (tailscaled) S {parent} " + "0 " * 17 + "123456 0\n")
+        (path / "cmdline").write_bytes(b"\0".join([b"/opt/provider/tailscaled", *argv]) + b"\0")
+
+    def ssh_worker(self, monitored=False):
         proc = self.root / "proc"
-        main = proc / self.service["MainPID"]
-        child = proc / "43"
-        for pid in (main, child):
-            pid.mkdir(parents=True)
         self.enterContext(patch.object(local.bootstrap, "PROC", proc))
+        main, child = proc / self.service["MainPID"], proc / "43"
         self.pids.return_value = {main.name, child.name}
-        (main / "cgroup").write_text("0::" + self.service["ControlGroup"] + "\n")
-        (main / "cmdline").write_bytes(b"/opt/provider/tailscaled\0--state=example\0")
-        (child / "cgroup").write_text("0::/user.slice/user-1001.slice/session-55.scope\n")
-        (child / "cmdline").write_bytes(b"/opt/provider/tailscaled\0be-child\0ssh\0--private-argument\0")
-        (child / "status").write_text("PPid:\t42\nUid:\t1001\t1001\t1001\t1001\n")
+        group = self.service["ControlGroup"]
+        self.process(main, "1", 0, group, [b"--state=example"])
+        parent = main
+        if monitored:
+            parent = proc / "44"
+            self.process(parent, main.name, 0, group, [b"be-child", b"ssh-monitor", b"--uid=1001", b"--gid=1001"])
+            self.pids.return_value.add(parent.name)
+        self.process(child, parent.name, 1001, "/user.slice/user-1001.slice/session-55.scope",
+                     [b"be-child", b"ssh", b"--private-argument"])
         return main, child
 
     def test_existing_provider_with_ssh_worker_in_logind_session(self):
@@ -193,7 +201,84 @@ class ManagementPlanTests(unittest.TestCase):
         (other / "cgroup").unlink()
         self.assertEqual(local.inspect()["status"], "insufficient")
         other.rmdir()
+        self.assertEqual(local.inspect()["status"], "insufficient")
+        self.pids.return_value.remove(other.name)
         self.assertEqual(local.inspect()["status"], "no-change")
+
+    def test_pinned_monitor_tree_matches_for_managed_and_adopted_providers(self):
+        main, _ = self.ssh_worker(monitored=True)
+        # The enrolled session is a grandchild, including when several
+        # simultaneous SSH connections or sibling session processes coexist.
+        second = main.parent / "45"
+        self.process(second, "44", 1001, "/user.slice/user-1001.slice/session-56.scope", [b"be-child", b"ssh"])
+        self.pids.return_value.add(second.name)
+        self.assertEqual(local.inspect()["status"], "no-change")
+        self.installed_release()
+        self.assertEqual(local.inspect()["status"], "no-change")
+        (self.base / "tailscaled").write_bytes(b"unexpected replacement")
+        self.assertEqual(local.inspect()["status"], "insufficient")
+
+    def test_ambiguous_or_unrelated_monitor_never_explains_an_external_session(self):
+        main, child = self.ssh_worker(monitored=True)
+        monitor = main.parent / "44"
+        commands = [
+            b"/opt/provider/tailscaled\0be-child\0ssh-fwd\0--uid=1001\0",
+            b"/opt/provider/tailscaled\0be-child\0ssh-monitor\0--uid=1002\0",
+            b"/opt/provider/tailscaled\0be-child\0ssh-monitor\0--uid=1001",
+            b"/tmp/tailscaled\0be-child\0ssh-monitor\0--uid=1001\0",
+            b"/opt/provider/tailscaled\0--state=other\0",
+        ]
+        changes = [(monitor / "cmdline", cmd) for cmd in commands]
+        changes.extend([
+            (monitor / "status", b"PPid:\t42\nUid:\t1001\t1001\t1001\t1001\n"),
+            (monitor / "cgroup", b"0::/system.slice/other.service\n"),
+            (monitor / "cgroup", ("0::" + self.service["ControlGroup"] + "/child\n").encode()),
+            (child / "cgroup", b"0::/user.slice/user-1002.slice/session-55.scope\n"),
+            (child / "status", b"PPid:\t44\nUid:\t0\t1001\t1001\t1001\n"),
+        ])
+        for path, value in changes:
+            with self.subTest(file=path.name, value=value):
+                original = path.read_bytes()
+                path.write_bytes(value)
+                self.assertEqual(local.inspect()["status"], "insufficient")
+                path.write_bytes(original)
+        self.pids.return_value.remove(monitor.name)
+        self.assertEqual(local.inspect()["status"], "insufficient")
+        self.pids.return_value.add(monitor.name)
+        self.process(monitor, "1", 0, self.service["ControlGroup"],
+                     [b"be-child", b"ssh-monitor", b"--uid=1001"])
+        self.assertEqual(local.inspect()["status"], "insufficient")
+        self.run.assert_not_called()
+
+    def test_competing_daemon_even_inside_a_valid_sessions_unit_is_refused(self):
+        main, _ = self.ssh_worker(monitored=True)
+        competing = main.parent / "45"
+        self.process(competing, main.name, 0, self.service["ControlGroup"], [b"--state=other"])
+        self.pids.return_value.add(competing.name)
+        self.assertEqual(local.inspect()["status"], "insufficient")
+        self.run.assert_not_called()
+
+    def test_changing_lifetime_parent_or_census_requires_a_fresh_plan(self):
+        main, _ = self.ssh_worker(monitored=True)
+        monitor = main.parent / "44"
+        read = local.bootstrap.daemon_process
+        for path, before, after in ((monitor / "stat", b"123456", b"123457"),
+                                    (monitor / "status", b"PPid:\t42", b"PPid:\t1")):
+            original = path.read_bytes()
+            def change(pid):
+                facts = read(pid)
+                if pid == monitor.name:
+                    path.write_bytes(original.replace(before, after))
+                return facts
+            with self.subTest(file=path.name), patch.object(local.bootstrap, "daemon_process", side_effect=change):
+                self.assertEqual(local.inspect()["status"], "insufficient")
+            path.write_bytes(original)
+        self.pids.side_effect = [self.pids.return_value, self.pids.return_value | {"45"}]
+        self.assertEqual(local.inspect()["status"], "insufficient")
+        self.pids.side_effect = None
+        with patch.object(local.bootstrap, "system_state", side_effect=[self.service, dict(self.service, MainPID="44")]):
+            self.assertEqual(local.inspect()["status"], "insufficient")
+        self.run.assert_not_called()
 
     def test_owned_release_verified_and_active_version_required(self):
         self.installed_release()

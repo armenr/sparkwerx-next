@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from typing import NamedTuple
 
 from lib import management_identity, tailscale_cli
 from lib.management_identity import enrollment_identity
@@ -86,49 +87,93 @@ def live_daemons():
     return set(result.stdout.split())
 
 
-def ssh_session_child(child, main, membership):
-    # logind moves Tailscale's unprivileged SSH worker out of the service cgroup.
-    scope = re.fullmatch(r"0::/user\.slice/user-([1-9][0-9]*)\.slice/session-[A-Za-z0-9_-]+\.scope", membership)
-    if not scope:
+class DaemonProcess(NamedTuple):
+    started: bytes
+    parent: str
+    uids: tuple
+    group: str
+    program: bytes
+    child_mode: bytes
+    monitor_uid: bytes
+
+
+def daemon_process(pid):
+    path = PROC / pid
+    # stat field 22 is the lifetime identifier in clock ticks. The comm field
+    # can contain spaces and parentheses, so split only after its final ') '.
+    proc_stat = (path / "stat").read_bytes()
+    comm, closing, record = proc_stat.rpartition(b") ")
+    fields = record.split()
+    if not closing or not comm.startswith(pid.encode() + b" (") or len(fields) < 20 or not fields[19].isdigit():
+        raise ValueError("Unreadable daemon lifetime")
+    status = dict(line.split(":", 1) for line in (path / "status").read_text().splitlines() if ":" in line)
+    parent = status.get("PPid", "").strip()
+    uids = tuple(status.get("Uid", "").split())
+    if (not parent.isascii() or not parent.isdecimal() or parent.encode() != fields[1]
+            or len(uids) != 4 or not all(u.isascii() and u.isdecimal() for u in uids)):
+        raise ValueError("Unreadable daemon credentials")
+    groups = [line[3:] for line in (path / "cgroup").read_text().splitlines() if line.startswith("0::")]
+    if len(groups) != 1 or not groups[0].startswith("/"):
+        raise ValueError("Unreadable daemon cgroup")
+
+    # Capture only complete, relevant argv fields. The remaining flags can
+    # include the remote identity and the user's command and must stay private.
+    with (path / "cmdline").open("rb") as stream:
+        words = stream.read(8192).split(b"\0", 4)[:-1]
+    if not words or not words[0]:
+        raise ValueError("Unreadable daemon command")
+    mode = words[2] if len(words) >= 3 and words[1] == b"be-child" else b""
+    bound_uid = words[3][6:] if mode == b"ssh-monitor" and len(words) >= 4 and words[3].startswith(b"--uid=") else b""
+    return DaemonProcess(fields[19], parent, uids, groups[0], words[0], mode, bound_uid)
+
+
+def ssh_process_tree(processes, main_pid, unit_group):
+    main = processes[main_pid]
+    if (main.group != unit_group or not main.program.startswith(b"/") or not main.program.endswith(b"/tailscaled")
+            or main.child_mode):
         return False
-    status = dict(line.split(":", 1) for line in (child / "status").read_text().splitlines() if ":" in line)
-    uids = status.get("Uid", "").split()
-    if status.get("PPid", "").strip() != main.name or len(uids) != 4 or uids[1] != scope[1]:
-        return False
-    # Check complete argv words. The remainder can contain private session details.
-    with (child / "cmdline").open("rb") as stream:
-        words = stream.read(8192).split(b"\0", 3)
-    if len(words) != 4 or words[1:3] != [b"be-child", b"ssh"]:
-        return False
-    program = words[0]
-    with (main / "cmdline").open("rb") as stream:
-        main_program, separator, _ = stream.read(8192).partition(b"\0")
-    return bool(separator and program.startswith(b"/") and program.endswith(b"/tailscaled") and program == main_program)
+    for pid, child in processes.items():
+        if pid == main_pid:
+            continue
+        if child.program != main.program or not child.child_mode:
+            return False
+        if child.group == unit_group or child.group.startswith(unit_group + "/"):
+            continue
+        scope = re.fullmatch(r"/user\.slice/user-([1-9][0-9]*)\.slice/session-[A-Za-z0-9_-]+\.scope", child.group)
+        if not scope or child.child_mode != b"ssh" or child.uids[1] != scope[1]:
+            return False
+        if child.parent == main_pid:
+            continue
+        # v1.104.7 ssh/tailssh/monitor_client.go starts one root monitor per
+        # connection. Its first option binds the target UID before it spawns ssh.
+        monitor = processes.get(child.parent)
+        if (not monitor or monitor.parent != main_pid or monitor.group != unit_group
+                or monitor.uids != ("0",) * 4 or monitor.program != main.program
+                or monitor.child_mode != b"ssh-monitor" or monitor.monitor_uid != scope[1].encode()
+                or child.uids != (scope[1],) * 4):
+            return False
+    return True
 
 
 def service_processes_match(service, pids):
-    main = service["MainPID"]
-    if main == "0" or main not in pids:
+    main_pid = service["MainPID"]
+    if main_pid not in pids or not all(re.fullmatch(r"[1-9][0-9]*", pid) for pid in pids):
         return False
-    for pid in pids - {main}:
-        child = PROC / pid
-        group = service["ControlGroup"]
-        if not group:
+    if pids == {main_pid}:
+        return live_daemons() == pids and system_state() == service
+    group = service["ControlGroup"]
+    if not group or group == "/" or not group.startswith("/"):
+        return False
+    try:
+        processes = {pid: daemon_process(pid) for pid in pids}
+        if not ssh_process_tree(processes, main_pid, group):
             return False
-        try:
-            memberships = (child / "cgroup").read_text().splitlines()
-            if any(line == "0::" + group or line.startswith("0::" + group + "/") for line in memberships):
-                continue
-            if ("0::" + group not in (PROC / main / "cgroup").read_text().splitlines()
-                    or not any(ssh_session_child(child, PROC / main, line) for line in memberships)):
-                return False
-        except FileNotFoundError:
-            if not child.exists():
-                continue
-            return False
-        except OSError:
-            return False
-    return True
+        # Reject partial reads, changed ancestry, PID reuse and a changed process
+        # census. A subsequent plan can observe a settled connection.
+        return (all(daemon_process(pid) == observed for pid, observed in processes.items())
+                and live_daemons() == pids and system_state() == service)
+    except (OSError, ValueError):
+        return False
 
 
 def inspect(pin, require_loaded=False, service=None, *, allow_pending_reload=False):
