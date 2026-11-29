@@ -42,6 +42,7 @@ def package(pin_file, archive, output):
             f"{prefix}/bin/sh -c 'set -eu; umask 077; cd /; "
             f'd=$(/usr/bin/mktemp -d {temporary}/sparkwerx-bootstrap.XXXXXXXX); '
             'trap "/usr/bin/unlink \\"$d/p.pyz\\"; /usr/bin/rmdir \\"$d\\"" EXIT; '
+            'trap "exit 129" HUP; trap "exit 130" INT; trap "exit 143" TERM; '
             '/usr/bin/cat > "$d/p.pyz"; '
             'printf "%s  %s\\n" "$1" "$d/p.pyz" | /usr/bin/sha256sum -c --status; '
             f'/usr/bin/python3 -I "$d/p.pyz" --{action}\' sparkwerx {digest} < ./{name}\n'

@@ -4,6 +4,9 @@ import hashlib
 import io
 import json
 import os
+import select
+import signal
+import tarfile
 from pathlib import Path
 import subprocess
 import tempfile
@@ -12,6 +15,7 @@ from unittest.mock import patch
 import zipfile
 
 import management as m
+import package as builder
 
 
 class BootstrapTests(unittest.TestCase):
@@ -164,6 +168,42 @@ class BootstrapTests(unittest.TestCase):
         with patch.object(os, "geteuid", return_value=1000):
             m.manage(self.bundle, "apply")
         self.commands.assert_not_called()
+
+
+@unittest.skipUnless(Path("/usr/bin/sha256sum").is_file() and Path("/usr/bin/python3").is_file(),
+                     "requires the target OS checksum tool and Python")
+class ActivationCommandTests(unittest.TestCase):
+    def test_interrupted_verified_command_cleans_its_private_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "management.py").write_text(
+                "import pathlib, signal, sys\nprint(pathlib.Path(sys.argv[0]).parent, flush=True)\nsignal.pause()\n"
+            )
+            (root / m.UNIT).write_text("fixture")
+            archive = root / "vendor.tgz"
+            with tarfile.open(archive, "w:gz") as vendor:
+                for name in ("tailscale", "tailscaled"):
+                    item = tarfile.TarInfo("tailscale_1.2.3_arm64/" + name)
+                    item.size = 1
+                    vendor.addfile(item, io.BytesIO(b"x"))
+            pin = root / "pin.json"
+            pin.write_text(json.dumps({"version": "1.2.3", "archiveSha256": hashlib.sha256(archive.read_bytes()).hexdigest()}))
+            with patch.object(builder, "__file__", str(root / "package.py")):
+                builder.package(pin, archive, root)
+            with subprocess.Popen(["/bin/sh", str(root / "plan.txt")], cwd=root, start_new_session=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
+                try:
+                    self.assertTrue(select.select([proc.stdout], [], [], 8)[0], "verified command did not start")
+                    stage = Path(proc.stdout.readline().strip())
+                    self.assertTrue(stage.name.startswith("sparkwerx-bootstrap."))
+                    self.assertTrue((stage / "p.pyz").is_file())
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.communicate(timeout=8)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertFalse(stage.exists())
+                finally:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGKILL)
 
 
 if __name__ == "__main__":
