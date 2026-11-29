@@ -13,8 +13,9 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from lib import qualify, standalone, standalone_node as node
-from lib.standalone_bundle import BUNDLE_COMMAND, read_bundle
+from lib import qualify, standalone, standalone_node as node, transport
+from lib.standalone_bundle import BUNDLE_LOADER, read_bundle
+from lib.transport import python_command
 from test_onboard_plan import inventory, PILOT, SIBLING, REPO
 
 
@@ -46,7 +47,7 @@ class RuntimeBundleTests(unittest.TestCase):
             from pathlib import Path
             assert len(sys.argv) == 4 and sys.argv[1] == "ssh"
             peer, command = sys.argv[2:]
-            assert command in ("python3 - status", {BUNDLE_COMMAND!r})
+            assert command in ("python3 - status", {python_command(PILOT, "-I", "-c", BUNDLE_LOADER, "apply")[-1]!r})
             os.environ["FIXTURE_PEER"] = peer.split("@")[0]
             argv = shlex.split(command)
             os.execv(sys.executable, [sys.executable, *argv[1:]])
@@ -123,6 +124,17 @@ class RuntimeBundleTests(unittest.TestCase):
         self.assertEqual(self.run_cli("--apply", SIBLING)[0], 0)
         self.assertEqual(self.run_cli("--plan", PILOT, bundle=False)[0], 0)
         self.assertEqual(self.uploads.read_text().splitlines(), ["ada", "sam"])
+
+    def test_local_activation_and_receipt_do_not_launch_ssh(self):
+        (self.root / "tailscale").unlink()
+        bundle = read_bundle(self.bundle)
+        with patch.object(transport, "FACTORY_PYTHON", sys.executable), \
+                patch.dict(os.environ, FIXTURE_PEER="local-box", PATH=str(self.root)):
+            self.assertEqual(standalone.inspect_environment(transport.LOCAL, bundle)[0], "changes")
+            self.assertEqual(standalone.configure(transport.LOCAL, "apply", bundle), 0)
+            self.assertEqual(standalone.inspect_environment(transport.LOCAL, bundle)[0], "no-change")
+            self.assertEqual(standalone.configure(transport.LOCAL, "apply", bundle), 0)
+        self.assertEqual(self.uploads.read_text().splitlines(), ["local-box"])
 
     def test_concurrent_promotions_request_one_upload_under_the_install_lock(self):
         bundle = read_bundle(self.bundle)

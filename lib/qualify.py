@@ -1,4 +1,4 @@
-"""Orchestrate one local GPU check or two independent ranks over Tailscale SSH."""
+"""Orchestrate one local GPU check or two independent ranks on the selected endpoints."""
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +14,7 @@ import time
 
 from .qualify_rank import ELEMENTS, ITERATIONS, counter_totals
 from .standalone_node import NCCL_VERSION_CODE
+from .transport import python_command
 
 
 class CheckFailed(Exception):
@@ -26,7 +27,7 @@ def worker_input(source, request):
 
 
 def start_rank(peer, source, request, processes):
-    proc = subprocess.Popen(["tailscale", "ssh", peer, "python3 -u -"], stdin=subprocess.PIPE,
+    proc = subprocess.Popen(python_command(peer, "-u", "-"), stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     processes.append(proc)
     try:
@@ -104,7 +105,7 @@ def unnumbered_pair(endpoints):
 def survey_peer(peer, source, rank, paths, linklocal):
     request = {"rank": rank, "probe_roce": True, "paths": paths, "linklocal": linklocal,
                "nccl_version": NCCL_VERSION_CODE}
-    proc = subprocess.run(["tailscale", "ssh", peer, "python3 -u -"], input=worker_input(source, request),
+    proc = subprocess.run(python_command(peer, "-u", "-"), input=worker_input(source, request),
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=35)
     survey = receive(BytesIO(proc.stdout), rank).get("result")
     versions = survey.get("roce_versions") if isinstance(survey, dict) else None

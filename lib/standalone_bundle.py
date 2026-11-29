@@ -9,6 +9,7 @@ import subprocess
 
 from .release import NCCL
 from .standalone_node import BUNDLE_READY, digest
+from .transport import python_command
 
 
 @dataclass(frozen=True)
@@ -57,12 +58,12 @@ def read_bundle(directory):
 
 # The command is constant. Paths, manifest data and artifact bytes travel on
 # stdin. A length prefix separates the Python worker from the optional upload.
-BUNDLE_COMMAND = ("python3 -I -c 'import sys; s=sys.stdin.buffer; "
-                  "exec(compile(s.read(int(s.readline())), \"<sparkwerx>\", \"exec\"))' apply")
+BUNDLE_LOADER = ('import sys; s=sys.stdin.buffer; '
+                 'exec(compile(s.read(int(s.readline())), "<sparkwerx>", "exec"))')
 
 
 def activate_bundle(peer, worker, bundle):
-    with subprocess.Popen(["tailscale", "ssh", peer, BUNDLE_COMMAND],
+    with subprocess.Popen(python_command(peer, "-I", "-c", BUNDLE_LOADER, "apply"),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
             proc.stdin.write(str(len(worker)).encode() + b"\n" + worker)

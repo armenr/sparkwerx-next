@@ -1,4 +1,4 @@
-"""Run the standalone user-environment transaction over the existing SSH login."""
+"""Run the standalone user-environment transaction on the selected Spark."""
 
 import json
 from pathlib import Path
@@ -6,6 +6,7 @@ import re
 import subprocess
 
 from .release import NCCL
+from .transport import LOCAL, python_command
 
 
 def worker_source(bundle=None):
@@ -25,7 +26,7 @@ def configure(peer, mode, bundle=None):
             from .standalone_bundle import activate_bundle
             return activate_bundle(peer, worker, bundle)
         return subprocess.run(
-            ["tailscale", "ssh", peer, f"python3 - {mode}"], input=worker,
+            python_command(peer, "-", mode), input=worker,
         ).returncode
     except OSError as error:
         print(f"Standalone environment transfer failed: {error}")
@@ -36,7 +37,7 @@ def inspect_environment(peer, bundle=None):
     """Return a receipt fingerprint only after checking the installed bytes and ABI."""
     worker = worker_source(bundle)
     try:
-        reply = subprocess.run(["tailscale", "ssh", peer, "python3 - status"], input=worker,
+        reply = subprocess.run(python_command(peer, "-", "status"), input=worker,
                                capture_output=True, check=True, timeout=30)
         report = json.loads(reply.stdout)
         status = report["status"]
@@ -50,6 +51,7 @@ def inspect_environment(peer, bundle=None):
             return status, None
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         pass
-    reason = "SSH and the ARM64 DGX Python runtime" if bundle else "SSH and the factory build prerequisites"
+    requirements = "the ARM64 DGX Python runtime" if bundle else "the factory build prerequisites"
+    reason = requirements if peer == LOCAL else "SSH and " + requirements
     print(f"Standalone plan: insufficient (check {reason})", flush=True)
     return "insufficient", None
