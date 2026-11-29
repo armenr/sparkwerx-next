@@ -57,8 +57,10 @@ class BootstrapTests(unittest.TestCase):
             if (self.units / m.UNIT).exists():
                 state.update(LoadState="loaded", FragmentPath=str(self.base / m.UNIT))
             else:
-                state.update(LoadState="not-found", FragmentPath="")
+                state.update(LoadState="not-found", FragmentPath="", UnitFileState="")
         elif "enable" in args:
+            link = self.units / "multi-user.target.wants" / m.UNIT
+            link.symlink_to(self.base / m.UNIT)
             state.update(UnitFileState="enabled")
         elif "start" in args:
             state.update(ActiveState="active", MainPID="100")
@@ -192,9 +194,18 @@ class ActivationCommandTests(unittest.TestCase):
                     item.size = 1
                     vendor.addfile(item, io.BytesIO(b"x"))
             pin = root / "pin.json"
-            pin.write_text(json.dumps({"version": "1.2.3", "archiveSha256": hashlib.sha256(archive.read_bytes()).hexdigest()}))
+            manifest = {"version": "1.2.3", "archiveSha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+                        "files": {name: hashlib.sha256(b"x" if name != m.UNIT else b"fixture").hexdigest()
+                                  for name in m.FILES}}
+            pin.write_text(json.dumps(manifest))
             with patch.object(builder, "__file__", str(root / "package.py")):
                 builder.package(pin, archive, root)
+                manifest["files"]["tailscale"] = "0" * 64
+                pin.write_text(json.dumps(manifest))
+                wrong_output = root / "wrong-output"
+                wrong_output.mkdir()
+                with self.assertRaisesRegex(ValueError, "pinned release manifest"):
+                    builder.package(pin, archive, wrong_output)
             with subprocess.Popen(["/bin/sh", str(root / "plan.txt")], cwd=root, start_new_session=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
                 try:

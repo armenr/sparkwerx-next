@@ -57,6 +57,7 @@ def daemon_facts(cli, state):
         except ValueError:
             pass
     prefs = query(cli, "debug", "prefs")
+    state["auto_updates"] = bootstrap.auto_updates(prefs)
     if type(prefs.get("RunSSH")) is bool:
         state["run_ssh"] = prefs["RunSSH"]
 
@@ -96,7 +97,7 @@ def kernel_tunnel():
 def inspect():
     """Return a sanitized management plan. A plan performs no Nix build or sudo."""
     state = dict(status="insufficient", ownership="unknown", selected_version=None, active_version=None,
-                 active=None, enabled=None, enrolled=None, run_ssh=None, backend=None, kernel_tunnel=None,
+                 active=None, enabled=None, enrolled=None, run_ssh=None, backend=None, kernel_tunnel=None, auto_updates=None,
                  message="Could not inspect the local management provider.")
     try:
         pin = json.loads((ROOT / "nix/tailscale-release.json").read_bytes())
@@ -111,42 +112,42 @@ def inspect():
         owned = installed and (absent or owned_fragment(service))
         state.update(ownership="sparkwerx" if owned else "none" if absent else "existing",
                      active=service["ActiveState"] == "active", enabled=service["UnitFileState"] == "enabled")
-        if absent and not installed:
-            # Reuse the installer's cold-start checks for existing binaries, unit links,
-            # prior enrollment, tunnel and competing daemons. No installed files to hash.
-            try:
-                bootstrap.inspect({})
-            except (ValueError, KeyError):
-                return dict(state, ownership="unknown", message="Existing Tailscale files, state or service need review.")
-            if not Path("/dev/net/tun").is_char_device():
-                return dict(state, message="The kernel tunnel device /dev/net/tun is unavailable.")
-            return dict(state, status="changes", enrolled=False, run_ssh=False, kernel_tunnel=False,
-                        message="Install the pinned system service and enroll this Spark.")
-        if not absent and (service["LoadState"] != "loaded" or service["NeedDaemonReload"] != "no"):
-            return dict(state, message="Review the loaded Tailscale systemd service and its on-disk unit.")
         if installed and not owned:
             return dict(state, message="Both a SparkWerx provider directory and a different systemd unit are present.")
+        if owned or absent:
+            # Check the same file hashes, modes, ownership, links and unit as activation.
+            # In particular, never execute an unverified binary from the managed directory.
+            try:
+                found, state["active"], state["enabled"] = bootstrap.inspect(pin, service=service)
+            except (OSError, ValueError, KeyError) as error:
+                message = str(error) if isinstance(error, ValueError) else "Could not verify provider files or service ownership."
+                return dict(state, ownership="sparkwerx" if owned else "unknown", message=message)
+            if found != installed:
+                return dict(state, message="The management installation changed during inspection. Repeat the plan.")
+            if not found:
+                if not Path("/dev/net/tun").is_char_device():
+                    return dict(state, message="The kernel tunnel device /dev/net/tun is unavailable.")
+                return dict(state, status="changes", enrolled=False, run_ssh=False, kernel_tunnel=False,
+                            message="Install the pinned system service and enroll this Spark.")
+        elif service["LoadState"] != "loaded" or service["NeedDaemonReload"] != "no":
+            return dict(state, message="Review the loaded Tailscale systemd service and its on-disk unit.")
         cli = tailscale_cli()
         if not cli:
             return dict(state, message="The existing provider needs an accessible Tailscale CLI.")
         if state["active"]:
-            if not same_service(service):
+            if not owned and not same_service(service):
                 return dict(state, message="Could not match the running Tailscale daemons to one systemd service.")
             daemon_facts(cli, state)
             state["kernel_tunnel"] = kernel_tunnel()
+        if owned and state["active"] and state["active_version"] != state["selected_version"]:
+            return dict(state, message="The active daemon version could not be matched to the selected SparkWerx release.")
         if (state["enabled"] and state["active_version"] and state["enrolled"] and state["run_ssh"]
-                and state["kernel_tunnel"]):
-            return dict(state, status="no-change", message="Keep the running Tailscale provider and its enrollment.")
+                and state["kernel_tunnel"] and (not owned or state["auto_updates"] is False)):
+            message = ("The pinned SparkWerx files, service and enrollment are verified." if owned else
+                       "Retain the existing systemd provider at its active version and keep its enrollment.")
+            return dict(state, status="no-change", message=message)
         if owned:
-            if service["DropInPaths"]:
-                return dict(state, message="An existing systemd override needs its owner's review.")
-            binary = bootstrap.BASE / "tailscale"
-            if cli == str(binary):
-                result = subprocess.run([binary, "version"], capture_output=True, text=True, timeout=10)
-                lines = result.stdout.splitlines()
-                if result.returncode == 0 and lines and version(lines[0]) == state["selected_version"]:
-                    return dict(state, status="changes", message="Verify the pinned files and resume activation or enrollment.")
-            return dict(state, message="The installed SparkWerx provider needs attention from its owning release.")
+            return dict(state, status="changes", message="Resume the pinned service, enrollment and management preferences.")
         return dict(state, message="Restore the existing provider's boot activation, kernel tunnel, enrollment and SSH, then retry.")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         return state
@@ -209,6 +210,8 @@ def main(argv):
     for key, label in (("enabled", "Enabled at boot"), ("active", "Service active"), ("enrolled", "Enrolled"),
                        ("run_ssh", "Tailscale SSH"), ("kernel_tunnel", "Kernel tunnel")):
         print(label + "  " + {True: "yes", False: "no", None: "unknown"}[state[key]])
+    if state["ownership"] == "sparkwerx":
+        print("Automatic updates  " + {True: "on", False: "off", None: "unknown"}[state["auto_updates"]])
     print("Management plan  " + state["status"] + ". " + state["message"])
     return int(state["status"] == "insufficient")
 

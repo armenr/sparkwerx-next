@@ -81,7 +81,7 @@ def live_daemons():
     return set(result.stdout.split())
 
 
-def inspect(pin, require_loaded=False):
+def inspect(pin, require_loaded=False, service=None):
     secure_parents(BASE)
     secure_parents(SYSTEM / UNIT)
     owned = exists(BASE)
@@ -96,12 +96,16 @@ def inspect(pin, require_loaded=False):
                 if (stat.S_IMODE(path.stat().st_mode) != mode
                         or hashlib.file_digest(stream, "sha256").hexdigest() != pin["files"][name]):
                     raise ValueError("Existing provider contents differ from this release")
-    service = system_state()
+    service = system_state() if service is None else service
+    enabled = service["UnitFileState"] == "enabled"
     for link in (SYSTEM / UNIT, SYSTEM / "multi-user.target.wants" / UNIT):
         if exists(link.parent):
             secure(link.parent, stat.S_ISDIR)
-        if exists(link) and (not owned or not own_unit_link(link)):
-            raise ValueError("The management unit name is already owned by another provider")
+        if exists(link):
+            if not owned or not own_unit_link(link):
+                raise ValueError("The management unit name is already owned by another provider")
+        elif owned and enabled:
+            raise ValueError("Boot activation differs from the pinned management unit links")
     fragment = service["FragmentPath"]
     owned_fragment = (fragment == str(BASE / UNIT)
                       or fragment == str(SYSTEM / UNIT) and own_unit_link(SYSTEM / UNIT))
@@ -110,7 +114,7 @@ def inspect(pin, require_loaded=False):
         raise ValueError("An existing systemd provider or override needs operator review")
     if service["LoadState"] == "loaded" and service["NeedDaemonReload"] != "no":
         raise ValueError("The loaded service differs from its on-disk systemd configuration")
-    if require_loaded and service["LoadState"] != "loaded":
+    if (require_loaded or service["ActiveState"] == "active") and service["LoadState"] != "loaded":
         raise ValueError("Systemd did not load the pinned management unit")
 
     if any(shutil.which(name, path=PATH) for name in ("tailscale", "tailscaled")):
@@ -146,7 +150,7 @@ def inspect(pin, require_loaded=False):
         secure_parents(directory)
         if exists(directory):
             secure(directory, stat.S_ISDIR)
-    return owned, active, service["UnitFileState"] == "enabled"
+    return owned, active, enabled
 
 
 def install(bundle, pin):
@@ -182,9 +186,15 @@ def tail_json(*args):
     return data
 
 
+def auto_updates(prefs):
+    updates = prefs.get("AutoUpdate")
+    apply = updates.get("Apply") if isinstance(updates, dict) else None
+    return apply if type(apply) is bool else None
+
+
 def ssh_enabled_at_pin():
     prefs = tail_json("debug", "prefs")
-    return prefs.get("RunSSH") is True and prefs.get("AutoUpdate", {}).get("Apply") is False
+    return prefs.get("RunSSH") is True and auto_updates(prefs) is False
 
 
 def enroll():

@@ -1,4 +1,9 @@
 {
   "version": "1.104.7",
-  "archiveSha256": "d6bed2720310b328b861f943d7b4016c5358a9bad60575eb51e8143b79068484"
+  "archiveSha256": "d6bed2720310b328b861f943d7b4016c5358a9bad60575eb51e8143b79068484",
+  "files": {
+    "tailscale": "362426a7417d85879cb76ae767375b1e839996cc63d5d2ebccd5b8bfdc736ec8",
+    "tailscaled": "bd34e19b71fdbb11a6e603ac69af5e4d360ea983d0d9f93ff0a7210afff52ad5",
+    "tailscaled.service": "b62c43ea33b37805df09adc07cedbdf0f497d67d410630f51be751a4b2c7d206"
+  }
 }

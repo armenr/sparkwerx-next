@@ -25,8 +25,9 @@ def package(pin_file, archive, output):
             if not member.isfile():
                 raise ValueError("Expected regular files for the upstream ARM64 binaries")
             files[binary] = vendor.extractfile(member).read()
-        pin["files"] = {key: hashlib.sha256(value).hexdigest() for key, value in files.items()
-                        if key != "__main__.py"}
+        digests = {key: hashlib.sha256(value).hexdigest() for key, value in files.items() if key != "__main__.py"}
+        if digests != pin["files"]:
+            raise ValueError("The management files differ from the pinned release manifest")
         files["release.json"] = json.dumps(pin, sort_keys=True).encode("ascii")
         for key, value in files.items():
             # Fixed ZIP timestamps make the digest independent of the build time.

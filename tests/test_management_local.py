@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -25,7 +26,8 @@ class ManagementPlanTests(unittest.TestCase):
                             MainPID="42", ControlGroup="/system.slice/tailscaled.service")
         self.enterContext(patch.object(local.bootstrap, "system_state", return_value=self.service))
         self.pids = self.enterContext(patch.object(local.bootstrap, "live_daemons", return_value={"42"}))
-        self.cold = self.enterContext(patch.object(local.bootstrap, "inspect"))
+        self.real_inspect = local.bootstrap.inspect
+        self.integrity = self.enterContext(patch.object(local.bootstrap, "inspect", return_value=(False, False, False)))
         self.enterContext(patch.object(Path, "is_char_device", return_value=True))
         self.report = dict(BackendState="Running", Version="1.88.4-tabcdef012",
                            Self=dict(ID="private-id", DNSName="private.example.test.", Online=True),
@@ -40,25 +42,47 @@ class ManagementPlanTests(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, json.dumps(self.report).encode())
         if cmd[1:] == ["debug", "prefs"]:
             return subprocess.CompletedProcess(cmd, 0, json.dumps(self.prefs).encode())
-        if cmd[1:] == ["version"]:
-            return subprocess.CompletedProcess(cmd, 0, self.local_version)
         self.fail("Unexpected command: " + repr(cmd))
 
     def no_service(self):
         self.service.update(LoadState="not-found", FragmentPath="", UnitFileState="", ActiveState="inactive", MainPID="0")
         self.pids.return_value = set()
 
-    def install_cli(self):
-        self.local_version = local.inspect()["selected_version"] + "\n"
+    def installed_release(self):
+        pin = json.loads((local.ROOT / "nix/tailscale-release.json").read_bytes())
         self.base.mkdir()
-        (self.base / "tailscale").touch(mode=0o755)
+        pin["files"] = {}
+        for name, mode in local.bootstrap.FILES.items():
+            target = self.base / name
+            target.write_bytes(name.encode())
+            target.chmod(mode)
+            pin["files"][name] = hashlib.sha256(target.read_bytes()).hexdigest()
+        (self.root / "nix").mkdir()
+        (self.root / "nix/tailscale-release.json").write_text(json.dumps(pin))
+        self.enterContext(patch.object(local, "ROOT", self.root))
+        self.integrity.side_effect = self.real_inspect
+        self.which.return_value = None
+        # Model the root-owned fixture layout without requiring root on the test runner.
+        self.enterContext(patch.object(local.bootstrap, "secure_parents"))
+        self.enterContext(patch.object(local.bootstrap, "secure"))
+        self.enterContext(patch.object(local.os, "geteuid", return_value=1000))
+        exists = local.bootstrap.exists
+        self.enterContext(patch.object(local.bootstrap, "exists", side_effect=lambda p: p.is_relative_to(self.root) and exists(p)))
+        wants = local.bootstrap.SYSTEM / "multi-user.target.wants"
+        wants.mkdir(parents=True)
+        unit = self.base / local.bootstrap.UNIT
+        for directory in (local.bootstrap.SYSTEM, wants):
+            (directory / local.bootstrap.UNIT).symlink_to(unit)
+        self.service["FragmentPath"] = str(unit)
+        self.report["Version"] = pin["version"]
+        self.prefs["AutoUpdate"] = {"Apply": False}
 
     def test_clean_plan_omits_build_and_detects_foreign_state(self):
         self.no_service()
         self.assertEqual(local.inspect()["status"], "changes")
-        self.cold.assert_called_once_with({})
+        self.assertEqual(set(self.integrity.call_args.args[0]["files"]), set(local.bootstrap.FILES))
         self.run.assert_not_called()
-        self.cold.side_effect = ValueError("unowned enrollment")
+        self.integrity.side_effect = ValueError("unowned enrollment")
         self.assertEqual(local.apply()["status"], "insufficient")
         self.run.assert_not_called()
 
@@ -99,17 +123,40 @@ class ManagementPlanTests(unittest.TestCase):
         (self.tunnel / "tun_flags").unlink()
         self.assertEqual(local.inspect()["status"], "insufficient")
 
-    def test_own_cli_resume_and_older_release(self):
-        self.no_service()
-        self.install_cli()
+    def test_owned_release_verified_and_active_version_required(self):
+        self.installed_release()
         self.assertEqual(local.tailscale_cli(), str(self.base / "tailscale"))
-        self.assertEqual(local.inspect()["status"], "changes")
-        self.local_version = "1.88.4\n"
+        state = local.apply()
+        self.assertEqual((state["status"], state["ownership"], state["auto_updates"]), ("no-change", "sparkwerx", False))
+        self.report["Version"] = "1.88.4"
+        stale = local.apply()
+        self.assertEqual(stale["status"], "insufficient")
+        self.assertEqual(stale["active_version"], "1.88.4")
+
+    def test_tampered_owned_files_unit_links_and_overrides_never_execute_cli(self):
+        self.installed_release()
+        for name in local.bootstrap.FILES:
+            with self.subTest(name=name):
+                target = self.base / name
+                original = target.read_bytes()
+                target.write_bytes(b"modified")
+                self.assertEqual(local.apply()["status"], "insufficient")
+                target.write_bytes(original)
+        with patch.dict(self.service, DropInPaths="/etc/systemd/system/tailscaled.service.d/altered.conf"):
+            self.assertEqual(local.apply()["status"], "insufficient")
+        (local.bootstrap.SYSTEM / "multi-user.target.wants" / local.bootstrap.UNIT).unlink()
         self.assertEqual(local.apply()["status"], "insufficient")
-        self.service.update(LoadState="loaded", FragmentPath=str(self.base / local.bootstrap.UNIT), MainPID="42",
-                            UnitFileState="enabled", ActiveState="active")
-        self.pids.return_value = {"42"}
-        self.assertEqual(local.apply()["status"], "no-change")
+        self.run.assert_not_called()
+
+    def test_owned_release_needs_pinned_updates_and_can_resume(self):
+        self.installed_release()
+        for updates in ({"Apply": True}, {}, None, {"Apply": "false"}):
+            with self.subTest(updates=updates), patch.dict(self.prefs, AutoUpdate=updates):
+                self.assertEqual(local.inspect()["status"], "changes")
+        self.no_service()
+        (self.tunnel / "tun_flags").unlink()
+        self.tunnel.rmdir()
+        self.assertEqual(local.inspect()["status"], "changes")
 
     def test_broken_systemd_read_is_not_an_empty_host(self):
         with patch.object(local.bootstrap, "system_state", side_effect=ValueError("no system bus")):
