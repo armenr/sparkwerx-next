@@ -8,6 +8,8 @@ Use [manage-work-spine](.agents/skills/manage-work-spine/SKILL.md) when setting 
 
 Before selecting, updating, or claiming currency for a managed dependency, check its official upstream release channel, compare it with the locked Nix recipe and record the result. Follow the [dependency and patch policy](docs/dependencies.md). Use the [kernel experiment plan](docs/kernel-experiments.md) for changes to the ARM64 kernel or scheduler.
 
+Use the repository-local [dgx-spark-ops skill](.agents/skills/dgx-spark-ops/SKILL.md) for physical commissioning, dependency audits and cold rejoin. [Issue #3](https://github.com/armenr/sparkwerx-next/issues/3) owns consolidation of legacy main and the graphics branch. The separate workstation branch is parked.
+
 Keep node identities, credentials, private addresses and raw inventories out of Git. Distinguish read-only observation from deployment, activation and factory recovery. Record real hardware results separately from disposable tests.
 
 ## Work spine

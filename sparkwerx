@@ -346,8 +346,12 @@ def add_onboard(commands):
 
 
 def main():
+    if sys.argv[1:2] == ["audit"]:
+        from lib.dependency_audit import main as audit
+        return audit(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("audit", help="compare release pins with upstream or show the offline inventory")
     add_onboard(commands)
     cluster = commands.add_parser("cluster", help="alias for the onboarding workflow")
     add_onboard(cluster.add_subparsers(required=True))
