@@ -19,6 +19,7 @@ FACTORY = Path("/usr/share/xsessions/ubuntu.desktop")
 VENDOR_PORTAL = Path("/usr/share/xdg-desktop-portal/portals/gnome.portal")
 GDM_CONFIG = Path("/etc/gdm3/custom.conf")
 RUNTIME_CONFIG = Path("/run/gdm/custom.conf")
+GDM3_RUNTIME_CONFIG = Path("/run/gdm3/custom.conf")
 DRM = Path("/sys/module/nvidia_drm/parameters/modeset")
 PRIVATE = "irrelevant fixture setting"
 
@@ -166,6 +167,80 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(self.host.calls, [("--check-validity", A)])
         self.assert_links(False)
         self.assert_stock()
+
+    def test_xorg_preference_routes_inactive_and_active_gdm_differently(self):
+        self.host.write("/usr/bin/Xwayland", "#!/bin/sh\n", mode=0o755)
+        self.host.write(GDM3_RUNTIME_CONFIG, "[daemon]\nPreferredDisplayServer=xorg\n")
+        for state, expected in (
+            ("inactive", "recover-factory-gdm"),
+            ("failed", "recover-factory-gdm"),
+            ("not-found", "recover-factory-gdm"),
+            ("unknown", "inspect-gdm"),
+            ("activating", "inspect-gdm"),
+            ("active", "verify-at-gdm"),
+        ):
+            with (
+                self.subTest(activity=state),
+                patch.object(self.host, "gdm_activity", return_value=state),
+            ):
+                evidence = self.registration.public_status()["gdm"]
+                route = evidence["sessionRoute"]
+                self.assertEqual(route["action"], expected)
+                self.assertIn("gdm-prefers-xorg", route["reasons"])
+                self.assertFalse(evidence["liveMenuVerified"])
+                self.assertEqual(
+                    self.registration.public_plan(self.bundle_a)["gdm"], evidence
+                )
+        self.assertFalse(self.host.present(register.STATE))
+        self.assert_stock()
+
+    def test_active_gdm_policy_block_offers_only_guarded_alternate_with_fallback(self):
+        self.host.write("/usr/bin/Xwayland", "#!/bin/sh\n", mode=0o755)
+        self.host.write(GDM_CONFIG, "[daemon]\nWaylandEnable=true\n")
+        runtime = "[daemon]\nWaylandEnable=false\nPreferredDisplayServer=xorg\n"
+        self.host.write(GDM3_RUNTIME_CONFIG, runtime)
+        self.host.path(DRM).unlink()
+        self.registration.change("register", self.bundle_a)
+        with patch.object(self.host, "gdm_activity", return_value="active"):
+            result = self.registration.public_status()
+        self.assertTrue(result["currentVerified"])
+        self.assertFalse(result["gdm"]["liveMenuVerified"])
+        route = result["gdm"]["sessionRoute"]
+        self.assertEqual(route["action"], "offer-guarded-greetd")
+        self.assertIn("gdm3-runtime-config-disables-wayland", route["reasons"])
+        self.assertIn("nvidia-drm-modeset-unverified", route["reasons"])
+        self.assertIn("native-gdm-fallback-required", route["reasons"])
+        self.assertIn("guarded-greetd-login-unverified", route["reasons"])
+        self.assertEqual(self.host.path(GDM3_RUNTIME_CONFIG).read_text(), runtime)
+
+    def test_live_driver_and_missing_xwayland_precede_a_greeter_trial(self):
+        self.host.write(GDM3_RUNTIME_CONFIG, "[daemon]\nWaylandEnable=false\n")
+        self.host.write(DRM, "N\n")
+        with patch.object(self.host, "gdm_activity", return_value="active"):
+            route = self.registration.public_status()["gdm"]["sessionRoute"]
+            self.assertEqual(route["action"], "resolve-wayland-prerequisites")
+            self.assertIn("nvidia-drm-modeset-off", route["reasons"])
+            self.assertIn("xwayland-unavailable", route["reasons"])
+            self.host.write(DRM, "Y\n")
+            route = self.registration.public_status()["gdm"]["sessionRoute"]
+            self.assertEqual(route["action"], "resolve-wayland-prerequisites")
+            self.assertNotIn("nvidia-drm-modeset-off", route["reasons"])
+            self.assertIn("xwayland-unavailable", route["reasons"])
+
+    def test_runtime_permission_overrides_static_disable_and_conflicting_runtime_needs_check(
+        self,
+    ):
+        self.host.write("/usr/bin/Xwayland", "#!/bin/sh\n", mode=0o755)
+        self.host.write(GDM_CONFIG, "[daemon]\nWaylandEnable=false\n")
+        self.host.write(GDM3_RUNTIME_CONFIG, "[daemon]\nWaylandEnable=true\n")
+        with patch.object(self.host, "gdm_activity", return_value="active"):
+            route = self.registration.public_status()["gdm"]["sessionRoute"]
+            self.assertEqual(route["action"], "verify-at-gdm")
+            self.assertIn("gdm-runtime-enables-wayland", route["reasons"])
+            self.host.write(RUNTIME_CONFIG, "[daemon]\nWaylandEnable=false\n")
+            route = self.registration.public_status()["gdm"]["sessionRoute"]
+            self.assertEqual(route["action"], "inspect-gdm")
+            self.assertIn("gdm-wayland-policy-conflict", route["reasons"])
 
     def test_register_unregistered_rollback_and_reregister_keep_the_store_root(self):
         result = self.registration.change("register", self.bundle_a)
@@ -326,6 +401,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(result["status"], "unverified")
         self.assertEqual(result["action"], "blocked")
         self.assertEqual(result["gdm"]["activeState"], "unknown")
+        self.assertEqual(result["gdm"]["sessionRoute"]["action"], "inspect-gdm")
         self.assertEqual(result["findings"][0]["code"], "platform-unverified")
 
     def test_unprivileged_plan_reports_preflight_and_then_exact_registered_rerun(self):
