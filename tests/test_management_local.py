@@ -117,6 +117,20 @@ class ManagementPlanTests(unittest.TestCase):
         self.run.assert_not_called()
 
 
+class ReleaseSourceTests(unittest.TestCase):
+    def test_checkout_and_packaged_source_are_independent_of_caller_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            package = root / "package"
+            package.mkdir()
+            with patch.object(local, "ROOT", package):
+                self.assertEqual(local.release_source(), package)
+                checkout = root / "release"
+                checkout.mkdir()
+                (package / "release-source").symlink_to(checkout)
+                self.assertEqual(local.release_source(), checkout)
+
+
 class ManagementApplyTests(unittest.TestCase):
     def setUp(self):
         self.start = dict(status="changes")

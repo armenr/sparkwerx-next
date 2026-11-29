@@ -329,6 +329,6 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        sys.exit("Management bootstrap interrupted. Run apply again to resume enrollment.")
+        sys.exit("Management command interrupted. Repeat the intended command to resume.")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         sys.exit(f"Management bootstrap stopped: {error}")
