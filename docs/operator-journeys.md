@@ -2,6 +2,14 @@
 
 Start a factory Spark at its terminal after NVIDIA first boot. Once access is established, an operator can use an authenticated interactive terminal from a workstation for the same on-node commands. A separate fleet command can complete a declared join when the workstation is authorized to reach both machines. The role and its verification records belong to each Spark's ordinary Unix account.
 
+## Operator account
+
+Use `sparkle` as the human administrator on every freshly provisioned node. Give each node a distinct hostname. Run the wizard and desktop applications as this ordinary user, and use local `sudo` when a step changes host state. Tailscale SSH uses the operator’s authenticated tailnet identity and the local Unix destination `sparkle@<assigned-DNS-name>`. Each Spark has its own credentials and enrollment.
+
+Scheduled work runs under the identity declared by its systemd unit. It needs no separate interactive maintenance login. Home Manager, the GPU runtime and the role records belong to the operator’s account. Keep the surviving member on its verified account throughout a peer recovery. Transition it after rejoin, then check the new SSH login, account-owned state and pair proof.
+
+For this release, enter the username and hostname in NVIDIA first boot and supply the verified management destination to the CLI. A follow-up will let the CLI read a user-owned fleet configuration on the machine running it, whether that is a Spark or the operator’s workstation. It should express a fleet-wide operator account and each node’s hostname and management destination. Keep hardware and enrollment checks live. File format, path and schema are open. [Baseline and follow-up work](https://github.com/armenr/sparkwerx-next/issues/3)
+
 ## First run on a Spark
 
 Connect the ordinary management network, sign in to the intended Unix account and clone the selected SparkWerx release. Run `./sparkwerx` from the checkout. On a recognized Spark, the wizard asks **what are you setting this Spark up to do?** It shows a plan and asks whether to apply. Factory Python runs the entry point. The private skills submodule is optional. `./sparkwerx setup --plan` and `--apply` provide the same workflow for explicit role selections.

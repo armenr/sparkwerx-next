@@ -1,6 +1,6 @@
 # SparkWerx
 
-SparkWerx sets up a standalone NVIDIA DGX Spark or a directly connected pair. After NVIDIA first boot, clone this repository **on the Spark**, sign in as the account that will use it, and run the wizard.
+SparkWerx sets up a standalone NVIDIA DGX Spark or a directly connected pair. At NVIDIA first boot, create the local administrator account `sparkle` and give each Spark a distinct hostname. Sign in as that user, clone this repository **on the Spark**, and run the wizard. Existing installations can use their current operator account.
 
 ```sh
 git clone https://github.com/armenr/sparkwerx-next.git
