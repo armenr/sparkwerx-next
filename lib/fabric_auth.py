@@ -7,6 +7,8 @@ import subprocess
 import sys
 import warnings
 
+from .tailscale_cli import require_tailscale
+
 
 # Send the password only after sudo prompts. The isolated interpreter signals
 # when it is ready for the program. A cached ticket can skip the first phase.
@@ -66,5 +68,5 @@ def run_root(peer, program, password=None, timeout=40):
     else:
         command = shlex.join(["python3", "-I", "-B", "-c", _ASKPASS_RUNNER])
         payload = json.dumps({"password": password, "program": program.decode()}).encode()
-    return subprocess.run(["tailscale", "ssh", peer, command], input=payload,
+    return subprocess.run([require_tailscale(), "ssh", peer, command], input=payload,
                           capture_output=True, timeout=timeout)

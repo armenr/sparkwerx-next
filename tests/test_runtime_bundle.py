@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import sys
 import tempfile
 import textwrap
@@ -15,7 +16,6 @@ from unittest.mock import patch
 
 from lib import qualify, standalone, standalone_node as node, transport
 from lib.standalone_bundle import BUNDLE_LOADER, read_bundle
-from lib.transport import python_command
 from test_onboard_plan import inventory, PILOT, SIBLING, REPO
 
 
@@ -47,7 +47,7 @@ class RuntimeBundleTests(unittest.TestCase):
             from pathlib import Path
             assert len(sys.argv) == 4 and sys.argv[1] == "ssh"
             peer, command = sys.argv[2:]
-            assert command in ("python3 - status", {python_command(PILOT, "-I", "-c", BUNDLE_LOADER, "apply")[-1]!r})
+            assert command in ("python3 - status", {shlex.join(["python3", "-I", "-c", BUNDLE_LOADER, "apply"])!r})
             os.environ["FIXTURE_PEER"] = peer.split("@")[0]
             argv = shlex.split(command)
             os.execv(sys.executable, [sys.executable, *argv[1:]])

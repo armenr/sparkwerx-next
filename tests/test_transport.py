@@ -6,10 +6,11 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from lib import qualify, qualify_rank, transport
+from lib import fabric_auth, qualify, qualify_rank, tailscale_cli, transport
 
 
 class TransportTests(unittest.TestCase):
@@ -25,7 +26,8 @@ class TransportTests(unittest.TestCase):
         args = ["-I", "-c", script, "a b"]
         peer = "ada@pilot.lan"
         expected = ["python3", *args]
-        ts = transport.python_command(peer, *args)
+        with patch.object(transport, "require_tailscale", return_value="tailscale"):
+            ts = transport.python_command(peer, *args)
         ssh = transport.python_command(transport.ssh_peer(peer), *args)
         self.assertEqual(ts[:3], ["tailscale", "ssh", peer])
         self.assertEqual(ssh[:2], ["ssh", "-T"])
@@ -37,6 +39,25 @@ class TransportTests(unittest.TestCase):
                 transport.python_command(invalid, "-")
             with self.assertRaises(ValueError):
                 transport.ssh_peer(invalid)
+
+    def test_managed_client_outside_path_serves_probe_and_privileged_fleet_commands(self):
+        with tempfile.TemporaryDirectory() as root:
+            managed = Path(root) / "opt/sparkwerx-tailscale/tailscale"
+            managed.parent.mkdir(parents=True)
+            managed.write_text("#!" + sys.executable + "\nimport json,sys\n"
+                               "assert sys.argv[1:3] == ['ssh', 'ada@pilot.lan']\n"
+                               "print(json.dumps({'command': sys.argv[3]}))\n")
+            managed.chmod(0o755)
+            with patch.object(tailscale_cli, "MANAGED_TAILSCALE", managed), \
+                    patch.dict(os.environ, PATH=str(Path(root) / "bin")):
+                facts, error = transport.inspect("ada@pilot.lan", b"pass", None)
+                self.assertIsNone(error)
+                self.assertEqual(facts, {"command": "python3 -"})
+                result = fabric_auth.run_root("ada@pilot.lan", b"pass")
+                self.assertEqual(result.returncode, 0)
+                self.assertIn("sudo -n", json.loads(result.stdout)["command"])
+                managed.chmod(0o644)
+                self.assertIsNone(tailscale_cli.tailscale_cli())
 
     def test_ssh_denial_does_not_retry_another_transport(self):
         denied = subprocess.CompletedProcess([], 255, b"", b"private")
@@ -82,6 +103,7 @@ class TransportTests(unittest.TestCase):
         for rows in ([row], [row, dict(row, ifname="other")]):
             output = subprocess.CompletedProcess([], 0, json.dumps(rows).encode(), b"")
             with self.subTest(rows=rows), patch.object(Path, "exists", return_value=False), \
+                    patch.object(qualify_rank, "require_tailscale", return_value="tailscale"), \
                     patch.object(qualify_rank.subprocess, "run", side_effect=[client, output]):
                 if len(rows) == 1:
                     self.assertEqual(qualify_rank.bootstrap_interface(None), ("tun-mgmt", "AF_INET"))

@@ -21,6 +21,12 @@ class CheckFailed(Exception):
     pass
 
 
+def rank_source():
+    # The remote uses a standalone stdin program, independent of a checkout.
+    directory = Path(__file__).parent
+    return (directory / "tailscale_cli.py").read_text() + "\n" + (directory / "qualify_rank.py").read_text()
+
+
 def worker_input(source, request):
     # Send the program before EOF so rendezvous data stays off the command line.
     return (source + "\nserve(json.loads(" + repr(json.dumps(request)) + "))\n").encode()
@@ -153,7 +159,7 @@ def survey_gid_fingerprints(peers, endpoints):
     try:
         if len(peers) != 2:
             return None
-        source = Path(__file__).with_name("qualify_rank.py").read_text()
+        source = rank_source()
         linklocal = unnumbered_pair(endpoints)
         with ThreadPoolExecutor(max_workers=2) as executor:
             probes = [executor.submit(survey_peer, peer, source, rank, endpoints[rank], linklocal)
@@ -164,7 +170,7 @@ def survey_gid_fingerprints(peers, endpoints):
 
 
 def run(peers, endpoints):
-    source = Path(__file__).with_name("qualify_rank.py").read_text()
+    source = rank_source()
     pair = len(peers) == 2
     paths = endpoints if pair else [None]
     linklocal = pair and unnumbered_pair(endpoints)

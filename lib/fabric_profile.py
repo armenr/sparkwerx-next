@@ -21,8 +21,9 @@ def evidence_path(nodes, port):
 
 def fingerprint(nodes, endpoints, port):
     directory = Path(__file__).resolve().parent
-    implementation = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                      for p in sorted(directory.glob("qualify*.py"))}
+    # Include the client locator shipped as part of the standalone GPU worker.
+    sources = [*directory.glob("qualify*.py"), directory / "tailscale_cli.py"]
+    implementation = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     observations = []
     for node, paths in zip(nodes, endpoints):
         observations.append({

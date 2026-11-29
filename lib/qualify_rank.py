@@ -16,6 +16,9 @@ import tempfile
 import time
 import uuid
 
+if __package__:
+    from .tailscale_cli import require_tailscale
+
 
 ELEMENTS = 1 << 20
 ITERATIONS = 8
@@ -275,7 +278,7 @@ def bootstrap_interface(addresses):
         if Path("/sys/class/net/tailscale0").exists():
             return "tailscale0", "AF_INET"
         try:
-            ip = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=5, check=True)
+            ip = subprocess.run([require_tailscale(), "ip", "-4"], capture_output=True, text=True, timeout=5, check=True)
             address = ipaddress.IPv4Address(ip.stdout.strip())
             info = subprocess.run(["ip", "-j", "addr", "show"], capture_output=True, timeout=5, check=True)
             devices = [row["ifname"] for row in json.loads(info.stdout)

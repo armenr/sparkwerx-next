@@ -7,6 +7,8 @@ import re
 import shlex
 import subprocess
 
+from .tailscale_cli import require_tailscale
+
 
 LOCAL = "local"
 FACTORY_PYTHON = "/usr/bin/python3"
@@ -55,7 +57,7 @@ def python_command(endpoint, *args):
                 "--", endpoint.login, command]
     if not valid_login(endpoint):
         raise ValueError("Expected a Tailscale destination in USER@DNS form")
-    return ["tailscale", "ssh", endpoint, command]
+    return [require_tailscale(), "ssh", endpoint, command]
 
 
 def inspect(peer, program, port, existing=False):
