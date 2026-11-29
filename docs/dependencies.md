@@ -6,6 +6,8 @@ Build native ARM64 software from the pinned upstream source release whenever fea
 
 ## Discover and record
 
+If GitHub's unauthenticated API reaches its quota, run `nix run . -- audit --github-cli` from a workstation with an authenticated GitHub CLI. This uses its existing session for read-only GitHub metadata requests. Publisher signature and archive verification still use their original sources.
+
 For a branch or release already owned by the flake, start with `nix run . -- audit`. It reads the checkout's release manifests and direct GitHub flake inputs. A release version match is checked against its source commit when the manifest specifies one. A tracked ref match means that the selected branch or tag currently points to the locked revision. A changed ref or release is a candidate to investigate. Offline mode reports pins and leaves currency unverified. A failed upstream query reports `UNKNOWN` and returns a nonzero status. Raw node state, system packages, and vendor OTA channels have separate inventory and validation paths.
 
 The audit reads pins from the same manifests, lock nodes and session version assertions used by the installers. It compares the Nix installer and runtime with their official ARM64 checksums, Codex with its stable Rust tag and source revision, and Devbox with its source commit, archive hash and upstream Go vendor hash. The Claude Code and desktop checks reuse the packaging helpers to verify the publisher signatures and pinned ARM64 records. Claude Code uses the signed stable channel. Its separate latest channel is displayed for context. The packaged audit includes Git, curl and GnuPG.

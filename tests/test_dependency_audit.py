@@ -1,6 +1,6 @@
 import unittest
 
-from lib.dependency_audit import ROOT, inspect_source, selected_sources
+from lib.dependency_audit import ROOT, fetch_github_cli, inspect_source, selected_sources
 
 
 class DependencyAuditTests(unittest.TestCase):
@@ -26,6 +26,20 @@ class DependencyAuditTests(unittest.TestCase):
 
     def test_offline_reads_only_local_manifests(self):
         self.assertEqual(inspect_source(self.source, False, self.fail)["status"], "OFFLINE")
+
+    def test_authenticated_github_transport_only_reads_repository_metadata(self):
+        from unittest.mock import patch
+
+        with patch("lib.dependency_audit.subprocess.run") as invoke:
+            with self.assertRaises(ValueError):
+                fetch_github_cli("https://api.example.org/repos/public/tool/tags")
+            invoke.assert_not_called()
+            invoke.return_value.returncode = 0
+            invoke.return_value.stdout = '[]'
+            self.assertEqual(fetch_github_cli("https://api.github.com/repos/example/tool/tags?page=2"), [])
+            self.assertEqual(invoke.call_args.args[0],
+                             ["gh", "api", "--hostname", "github.com", "--method", "GET",
+                              "repos/example/tool/tags?page=2"])
 
 
 class ChannelTests(unittest.TestCase):

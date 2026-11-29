@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -22,6 +23,19 @@ def fetch_json(url):
     request = Request(url, headers={"User-Agent": "SparkWerx-release-audit", "Accept": "application/json"})
     with urlopen(request, timeout=15) as response:
         return json.load(response)
+
+
+def fetch_github_cli(url):
+    prefix = "https://api.github.com/repos/"
+    if not url.startswith(prefix):
+        raise ValueError("The authenticated metadata reader accepts GitHub repository endpoints only.")
+    endpoint = "repos/" + url.removeprefix(prefix)
+    result = subprocess.run(["gh", "api", "--hostname", "github.com", "--method", "GET", endpoint],
+                            capture_output=True, text=True, timeout=30,
+                            env={**os.environ, "GH_PROMPT_DISABLED": "1"})
+    if result.returncode:
+        raise ValueError("GitHub CLI could not read the upstream metadata. Check gh auth status.")
+    return json.loads(result.stdout)
 
 
 def manifest_value(manifest, key):
@@ -277,6 +291,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="sparkwerx audit", description=__doc__)
     parser.add_argument("--offline", action="store_true", help="print the release pins without contacting upstream")
     parser.add_argument("--json", action="store_true", help="print machine-readable findings")
+    parser.add_argument("--github-cli", action="store_true",
+                        help="use the workstation's authenticated gh CLI for GitHub metadata")
     args = parser.parse_args(argv)
     try:
         sources = list(selected_sources(ROOT))
@@ -284,7 +300,8 @@ def main(argv=None):
         print(f"Cannot read the release inventory: {error}", file=sys.stderr)
         return 1
     with ThreadPoolExecutor(max_workers=4) as pool:
-        rows = list(pool.map(lambda source: inspect_source(source, not args.offline), sources))
+        fetch = fetch_github_cli if args.github_cli else fetch_json
+        rows = list(pool.map(lambda source: inspect_source(source, not args.offline, fetch=fetch), sources))
     if args.json:
         print(json.dumps(rows, indent=2))
     else:
