@@ -13,6 +13,7 @@ from dbus_next.aio import MessageBus
 from dbus_next.service import ServiceInterface, method
 
 
+# dbus-next reads D-Bus wire signatures from the annotated methods.
 class Notifications(ServiceInterface):
     def __init__(self):
         super().__init__("org.freedesktop.Notifications")
@@ -20,16 +21,16 @@ class Notifications(ServiceInterface):
         self.delivered = asyncio.Event()
 
     @method()
-    def GetServerInformation(self) -> 'ssss':
+    def GetServerInformation(self) -> 'ssss':  # noqa: F821
         return ["fixture", "SparkWerx", "1", "1.2"]
 
     @method()
-    def GetCapabilities(self) -> 'as':
+    def GetCapabilities(self) -> 'as':  # noqa: F722
         return ["body"]
 
     @method()
-    def Notify(self, app: 's', replace: 'u', icon: 's', title: 's', body: 's', actions: 'as',
-               hints: 'a{sv}', expire: 'i') -> 'u':
+    def Notify(self, app: 's', replace: 'u', icon: 's', title: 's', body: 's', actions: 'as',  # noqa: F722, F821
+               hints: 'a{sv}', expire: 'i') -> 'u':  # noqa: F722, F821
         self.received.append((app, title, body))
         self.delivered.set()
         return len(self.received)
