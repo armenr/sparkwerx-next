@@ -1,0 +1,410 @@
+"""Exercise the public role wizard using isolated node homes and synthetic hardware."""
+
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from copy import deepcopy
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import pwd
+import runpy
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from uuid import UUID
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SPARKWERX = str(ROOT / "sparkwerx")
+LOCAL = "local"
+FIRST = "ada@first.example.test"
+JOIN = "sam@joining.example.test"
+FLEET = "operator@controller.example.test"
+
+
+def hardware(endpoint, index):
+    account, hostname = endpoint.split("@")
+    return {
+        "account": account, "hostname": hostname, "model": "NVIDIA DGX Spark",
+        "architecture": "aarch64", "dgx_release": "7.6.0", "kernel": "6.17.0",
+        "gpu": "NVIDIA GB10", "gpu_digest": str(index) * 64, "boot_digest": str(index + 2) * 64,
+        "nix": True, "ordinary_ipv4_default": True,
+        "interfaces": [
+            {"qsfp_port": 0, "pci_bdf": f"{domain}:01:00.0", "name": f"fab{path}",
+             "roce": f"mlx5_{path}", "carrier": True, "speed_mbps": 200000, "mtu": 1500, "ipv4": []}
+            for path, domain in enumerate(("0000", "0002"))
+        ],
+    }
+
+
+def snapshot(directory):
+    """Capture directories as well as files to detect writes from a preview."""
+    return {p.relative_to(directory): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+            for p in directory.rglob("*")}
+
+
+class Terminal(StringIO):
+    def isatty(self):
+        return True
+
+
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.homes = {}
+        for endpoint in (FIRST, JOIN, FLEET):
+            home = self.root / endpoint.split("@")[0]
+            home.mkdir()
+            self.homes[endpoint] = home
+        self.facts = {FIRST: hardware(FIRST, 1), JOIN: hardware(JOIN, 2)}
+        self.gids = {FIRST: "8" * 64, JOIN: "9" * 64}
+        self.local = FIRST
+        self.denied = set()
+        self.fail_collective = False
+        self.fail_gpu = False
+        self.fail_accept = None
+        self.events = []
+        self.ready_runtimes = set()
+        self.provider_roles = set()
+
+    def env(self, endpoint):
+        home = self.homes[endpoint]
+        return {"HOME": str(home), "XDG_STATE_HOME": str(home / "state"),
+                "XDG_DATA_HOME": str(home / "data"), "XDG_CONFIG_HOME": str(home / "config"),
+                "XDG_CACHE_HOME": str(home / "cache"), "USER": endpoint.split("@")[0],
+                "LOGNAME": endpoint.split("@")[0]}
+
+    def endpoint(self, target):
+        return self.local if target == LOCAL else target
+
+    def inspect(self, target, _program, port=None, existing=False):
+        self.events.append(("inspect", target))
+        endpoint = self.endpoint(target)
+        if target in self.denied:
+            return None, "SSH inspection failed; check peer access and remote Python 3"
+        facts = deepcopy(self.facts[endpoint])
+        if target == LOCAL:
+            facts["account"] = pwd.getpwuid(os.geteuid()).pw_name
+        return facts, None
+
+    def configure(self, target, mode, bundle=None):
+        self.events.append(("runtime", target, mode))
+        self.assertEqual(mode, "apply")
+        self.ready_runtimes.add(self.endpoint(target))
+        return 0
+
+    def runtime(self, target, bundle=None):
+        self.events.append(("inspect-runtime", target))
+        return ("no-change", "f" * 64) if self.endpoint(target) in self.ready_runtimes else ("changes", None)
+
+    def apply_provider(self, role):
+        self.events.append(("provider", role))
+        self.provider_roles.add((self.local, role))
+        return 0
+
+    def provider_plan(self, role):
+        self.events.append(("plan-provider", role))
+        return "no-change" if (self.local, role) in self.provider_roles else "changes"
+
+    def qualify(self, targets, endpoints=None, on_success=None):
+        self.events.append(("qualify", tuple(targets)))
+        if len(targets) == 1:
+            self.assertIsNone(endpoints)
+            return int(self.fail_gpu)
+        self.assertEqual(len(endpoints), 2)
+        if self.fail_collective:
+            return 1
+        ranks = [
+            {"rank": rank, "gpu": self.facts[self.endpoint(target)]["gpu_digest"],
+             "verified_elements": 64, "bytes": 256, "iterations": 2, "transport": "NET/IB",
+             "roce_tx_rx_bytes": {row["roce"]: [1024, 1024] for row in paths},
+             "nccl_version": 22900, "seconds": 0.1, "roce_version": 1, "gid_index": rank,
+             "gid_fingerprint": self.gids[self.endpoint(target)]}
+            for rank, (target, paths) in enumerate(zip(targets, endpoints))
+        ]
+        if on_success is not None:
+            on_success(ranks)
+        return 0
+
+    def state(self, endpoint):
+        path = self.homes[endpoint] / "state/sparkwerx/setup.json"
+        return json.loads(path.read_text()) if path.is_file() else None
+
+    def run_cli(self, *args, answers=None):
+        output = StringIO()
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, self.env(self.local)))
+            stack.enter_context(patch.object(sys, "argv", [SPARKWERX, *args]))
+            stack.enter_context(patch.object(sys, "stdin", Terminal() if answers is not None else StringIO()))
+            stack.enter_context(redirect_stdout(output))
+            stack.enter_context(redirect_stderr(output))
+            # Every actual provider command, local hardware probe and SSH process must have a fixture.
+            stack.enter_context(patch("subprocess.Popen", side_effect=AssertionError("unexpected process")))
+            stack.enter_context(patch("lib.transport.inspect", side_effect=self.inspect))
+            stack.enter_context(patch("lib.standalone.inspect_environment", side_effect=self.runtime))
+            stack.enter_context(patch("lib.standalone.configure", side_effect=self.configure))
+            stack.enter_context(patch("lib.qualify.qualify", side_effect=self.qualify))
+            stack.enter_context(patch("lib.qualify.survey_gid_fingerprints",
+                                      side_effect=lambda targets, _: [self.gids[self.endpoint(t)] for t in targets]))
+            stack.enter_context(patch("lib.setup_providers.plan", side_effect=self.provider_plan))
+            stack.enter_context(patch("lib.setup_providers.apply", side_effect=self.apply_provider))
+            stack.enter_context(patch("lib.setup_providers.local_destination", return_value=self.local))
+            stack.enter_context(patch("lib.setup_state.request", side_effect=self.state_request))
+            if answers is not None:
+                responses = iter(answers)
+
+                def answer(prompt=""):
+                    self.events.append(("prompt", output.getvalue() + prompt))
+                    return next(responses)
+
+                stack.enter_context(patch("builtins.input", side_effect=answer))
+            try:
+                main = runpy.run_path(SPARKWERX)["main"]
+                result = main()
+            except SystemExit as outcome:
+                result = outcome.code
+        return result, output.getvalue()
+
+    def state_request(self, target, operation, **parameters):
+        from lib import setup_state
+        self.events.append(("state", target, operation))
+        endpoint = self.endpoint(target)
+        if target in self.denied or (operation == "accept" and target == self.fail_accept):
+            raise RuntimeError("Unable to read the setup state response from the endpoint.")
+        with patch.dict(os.environ, self.env(endpoint)):
+            # Exercise the same account state and identity checks as the streamed target worker.
+            identity = ("NVIDIA GB10", self.facts[endpoint]["gpu_digest"])
+            with patch.object(setup_state, "gpu_identity", return_value=identity):
+                return setup_state._dispatch(operation, parameters)
+
+    def first(self):
+        self.local = FIRST
+        code, output = self.run_cli("setup", "--apply", "--role", "first", "--cluster", "render-lab")
+        self.assertEqual(code, 0, output)
+        return self.state(FIRST)
+
+    def request_join(self, selector):
+        self.local = JOIN
+        return self.run_cli("setup", "--apply", "--role", "join", "--cluster", selector, "--peer", FIRST)
+
+    def stage_assisted_join(self, cluster=None):
+        first = self.first()
+        self.denied.add(FIRST)
+        _, output = self.request_join(cluster or first["cluster"])
+        self.assertIn("cluster join", output)
+        self.denied.remove(FIRST)
+        return first
+
+    def assisted(self, action):
+        self.local = FLEET
+        return self.run_cli("cluster", "join", f"--{action}", FIRST, JOIN)
+
+    def test_first_plan_on_a_prepared_runtime_leaves_pristine_node_untouched(self):
+        self.ready_runtimes.add(FIRST)
+        self.provider_roles.add((FIRST, "first"))
+        original = snapshot(self.root)
+        code, output = self.run_cli("setup", "--plan", "--role", "first", "--cluster", "render-lab")
+        self.assertEqual(code, 0, output)
+        self.assertIn("changes", output.lower())
+        self.assertEqual(snapshot(self.root), original)
+        self.assertFalse(any(event[0] in ("runtime", "provider", "qualify") for event in self.events))
+
+    def test_bare_wizard_prompts_for_role_first_and_decline_leaves_no_writes(self):
+        original = snapshot(self.root)
+        self.run_cli(answers=["standalone", "n"])
+        self.assertEqual(self.events[0][0], "prompt")
+        prompt = self.events[0][1].lower()
+        for role in ("standalone", "first", "join"):
+            self.assertIn(role, prompt)
+        prompts = [event[1] for event in self.events if event[0] == "prompt"]
+        self.assertGreaterEqual(len(prompts), 2)
+        self.assertRegex(prompts[-1].lower(), r"apply|confirm|proceed|continue")
+        self.assertFalse(any(event[0] in ("runtime", "provider", "qualify") for event in self.events))
+        self.assertEqual(snapshot(self.root), original)
+
+    def test_standalone_grows_to_first_locally_and_reuses_cluster_identity(self):
+        code, output = self.run_cli("setup", "--apply", "--role", "standalone")
+        self.assertEqual(code, 0, output)
+        stand = self.state(FIRST)
+        self.assertEqual(stand["role"], "standalone")
+        self.assertTrue(stand["ready"])
+        self.assertIsNone(stand["cluster"])
+        original = snapshot(self.root)
+        code, output = self.run_cli("setup", "--plan")
+        self.assertEqual(code, 0, output)
+        self.assertIn("local setup plan: no-change", output.lower())
+        self.assertEqual(snapshot(self.root), original)
+        first = self.first()
+        self.assertEqual(first["role"], "first")
+        self.assertEqual(first["name"], "render-lab")
+        self.assertTrue(first["ready"])
+        self.assertEqual(str(UUID(first["cluster"])), first["cluster"])
+        self.assertIsNone(first["partner"])
+        self.assertIsNone(first["proof"])
+        self.assertEqual(self.first()["cluster"], first["cluster"])
+        self.assertIn(("provider", "first"), self.events)
+        self.assertIn(("runtime", LOCAL, "apply"), self.events)
+        self.assertIn(("qualify", (LOCAL,)), self.events)
+        for event in self.events:
+            if event[0] in ("runtime", "inspect-runtime", "inspect"):
+                self.assertEqual(event[1], LOCAL)
+            if event[0] == "qualify":
+                self.assertEqual(event[1], (LOCAL,))
+
+    def test_failed_local_gpu_check_does_not_mark_the_first_ready(self):
+        self.fail_gpu = True
+        code, _ = self.run_cli("setup", "--apply", "--role", "first", "--cluster", "render-lab")
+        self.assertNotEqual(code, 0)
+        first = self.state(FIRST)
+        self.assertFalse(first and first["ready"])
+        self.assertNotIn(("state", FIRST, "accept"), self.events)
+
+    def test_failed_promotion_cannot_advertise_a_ready_first_role(self):
+        code, output = self.run_cli("setup", "--apply", "--role", "standalone")
+        self.assertEqual(code, 0, output)
+        self.fail_gpu = True
+        code, _ = self.run_cli("setup", "--apply", "--role", "first", "--cluster", "render-lab")
+        self.assertNotEqual(code, 0)
+        persisted = self.state(FIRST)
+        self.assertFalse(persisted["role"] == "first" and persisted["ready"])
+
+    def test_failed_recheck_on_a_ready_first_requires_a_new_local_baseline(self):
+        first = self.first()
+        self.fail_gpu = True
+        code, _ = self.run_cli("setup", "--apply")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.state(FIRST)["cluster"], first["cluster"])
+        self.assertFalse(self.state(FIRST)["ready"])
+        original = snapshot(self.root)
+        code, output = self.run_cli("setup", "--plan")
+        self.assertEqual(code, 0, output)
+        self.assertIn("local setup plan: changes", output.lower())
+        self.assertEqual(snapshot(self.root), original)
+
+    def test_join_finishes_its_local_baseline_when_first_login_is_denied(self):
+        first = self.first()
+        self.events.clear()
+        self.denied.add(FIRST)
+        _, output = self.request_join(first["cluster"])
+        join = self.state(JOIN)
+        self.assertEqual((join["role"], join["cluster"], join["peer"]), ("join", first["cluster"], FIRST))
+        self.assertTrue(join["ready"])
+        self.assertIsNone(join["proof"])
+        self.assertIn("cluster join", output)
+        self.assertIn(FIRST, output)
+        self.assertIn(("qualify", (LOCAL,)), self.events)
+        self.assertFalse(any(event[0] == "qualify" and len(event[1]) == 2 for event in self.events))
+        self.assertEqual(self.state(FIRST), first)
+
+    def test_assisted_join_requires_fresh_qualification_before_accepting_both_members(self):
+        self.stage_assisted_join()
+        self.events.clear()
+        original = snapshot(self.root)
+        code, output = self.assisted("plan")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(snapshot(self.root), original)
+        self.assertFalse(any(event[0] == "qualify" or event[-1] == "accept" for event in self.events))
+        self.fail_collective = True
+        code, _ = self.assisted("apply")
+        self.assertNotEqual(code, 0)
+        for endpoint in (FIRST, JOIN):
+            self.assertIsNone(self.state(endpoint)["proof"])
+        self.assertFalse(any(event[-1] == "accept" for event in self.events))
+        self.fail_collective = False
+        self.events.clear()
+        code, output = self.assisted("apply")
+        self.assertEqual(code, 0, output)
+        collective = self.events.index(("qualify", (FIRST, JOIN)))
+        for endpoint, partner in ((FIRST, JOIN), (JOIN, FIRST)):
+            accepted = self.state(endpoint)
+            self.assertEqual(accepted["partner"], self.facts[partner]["gpu_digest"])
+            self.assertRegex(accepted["proof"], "^[a-f0-9]{64}$")
+            self.assertGreater(self.events.index(("state", endpoint, "accept")), collective)
+
+    def test_interrupted_second_acceptance_is_pending_and_reconciles_on_retry(self):
+        self.stage_assisted_join()
+        self.fail_accept = JOIN
+        code, output = self.assisted("apply")
+        self.assertNotEqual(code, 0)
+        self.assertIn("incomplete", output.lower())
+        self.assertIsNotNone(self.state(FIRST)["proof"])
+        self.assertIsNone(self.state(JOIN)["proof"])
+        code, output = self.assisted("plan")
+        self.assertEqual(code, 0, output)
+        self.assertIn("join plan: changes", output.lower())
+        self.fail_accept = None
+        code, output = self.assisted("apply")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.state(FIRST)["proof"], self.state(JOIN)["proof"])
+        original = snapshot(self.root)
+        code, output = self.assisted("plan")
+        self.assertEqual(code, 0, output)
+        self.assertIn("join plan: no-change", output.lower())
+        self.assertEqual(snapshot(self.root), original)
+        self.local = JOIN
+        code, output = self.run_cli("setup", "--plan")
+        self.assertEqual(code, 0, output)
+        self.assertIn("join plan: no-change", output.lower())
+        self.assertEqual(snapshot(self.root), original)
+
+    def test_new_fleet_qualification_after_reboot_does_not_renew_old_role_receipts(self):
+        self.stage_assisted_join()
+        code, output = self.assisted("apply")
+        self.assertEqual(code, 0, output)
+        previous = self.state(FIRST)["proof"]
+        self.facts[JOIN]["boot_digest"] = "c" * 64
+        # Generic fleet onboarding records current pair evidence on the workstation.
+        code, output = self.run_cli("onboard", "--apply", FIRST, JOIN)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.state(JOIN)["proof"], previous)
+        self.assertEqual(self.state(FIRST)["proof"], previous)
+        code, output = self.assisted("plan")
+        self.assertEqual(code, 0, output)
+        self.assertIn("join plan: changes", output.lower())
+
+    def test_direct_join_qualifies_the_local_and_first_gpus_before_membership(self):
+        for facts in self.facts.values():
+            for row in facts["interfaces"]:
+                row["qsfp_port"] = 1
+                row["pci_bdf"] = row["pci_bdf"][:-1] + "1"
+        code, handoff = self.run_cli("setup", "--apply", "--role", "first", "--cluster", "render-lab", "--port", "1")
+        self.assertEqual(code, 0, handoff)
+        first = self.state(FIRST)
+        selector = f"{first['cluster']}/{first['gpu']}/1"
+        self.assertIn(selector, handoff)
+        self.events.clear()
+        code, output = self.request_join(selector)
+        self.assertEqual(code, 0, output)
+        self.assertTrue(any(event[0] == "qualify" and set(event[1]) == {LOCAL, FIRST}
+                            for event in self.events))
+        join = self.state(JOIN)
+        self.assertEqual(join["port"], 1)
+        self.assertEqual(join["partner"], first["gpu"])
+        self.assertEqual(self.state(FIRST)["partner"], join["gpu"])
+        self.assertRegex(join["proof"], "^[0-9a-f]{64}$")
+        self.assertEqual(join["proof"], self.state(FIRST)["proof"])
+
+    def test_assisted_join_rejects_different_saved_cluster_selections(self):
+        first = self.stage_assisted_join("4cc3754b-2498-4e2c-b668-deeb4139b514")
+        self.events.clear()
+        code, _ = self.assisted("apply")
+        self.assertNotEqual(code, 0)
+        self.assertFalse(any(event[0] == "qualify" or event[-1] == "accept" for event in self.events))
+        self.assertEqual(self.state(FIRST), first)
+        self.assertIsNone(self.state(JOIN)["proof"])
+
+    def test_join_handoff_rejects_first_gpu_mismatch(self):
+        first = self.first()
+        self.events.clear()
+        code, _ = self.request_join(first["cluster"] + "/" + "a" * 64)
+        self.assertNotEqual(code, 0)
+        self.assertFalse(any(event[0] == "qualify" and len(event[1]) == 2 for event in self.events))
+        self.assertIsNone(self.state(JOIN)["proof"])
+        self.assertEqual(self.state(FIRST), first)
+
+
+if __name__ == "__main__":
+    unittest.main()
