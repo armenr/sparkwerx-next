@@ -190,6 +190,9 @@ def join_pair(first_peer, join_peer, action, program, bundle, proposed=None):
     validate_members(first, joining, first_node["gpu_digest"], joining_node["gpu_digest"])
     if not direct and not joining.get("expected_first") and not joining.get("partner") and first_peer != joining["peer"]:
         raise ValueError("Use the first login recorded by the joining Spark, or supply its full physical handoff locally")
+    changed_login = first_peer != joining["peer"]
+    if changed_login:
+        print("The first member's login changed. Its saved address can be updated after both GPUs verify.")
     reciprocal = (first.get("partner") == joining["gpu"] and joining.get("partner") == first["gpu"]
                   and first.get("proof") and first["proof"] == joining.get("proof"))
     print("Membership:", "previous mutual proof recorded" if reciprocal else "pending mutual proof")
@@ -200,7 +203,7 @@ def join_pair(first_peer, join_peer, action, program, bundle, proposed=None):
     rc = commission.handle_pair(peers, nodes, port, action, program, False, True, bundle, outcome, receipt or {})
     if action == "plan":
         config = outcome.get("configuration", "insufficient")
-        if config == "no-change" and not (receipt and outcome.get("current_proof")):
+        if config == "no-change" and (changed_login or not (receipt and outcome.get("current_proof"))):
             config = "changes"
         print("Join plan:", config)
         return rc or int(config == "insufficient")
@@ -213,14 +216,17 @@ def join_pair(first_peer, join_peer, action, program, bundle, proposed=None):
     try:
         for peer, own, other, live in ((first_peer, first, joining, first_node),
                                        (join_peer, joining, first, joining_node)):
+            locator = {"first_login": first_peer} if own["role"] == "join" and changed_login else {}
             setup_state.request(peer, "accept", gpu=own["gpu"], role=own["role"], cluster=own["cluster"],
                                 partner=other["gpu"], port=port, proof=proof, receipt=receipt,
                                 expected_proof=own.get("proof"), boot=live["boot_digest"],
-                                environment=live["release_fingerprint"])
+                                environment=live["release_fingerprint"], **locator)
         for peer, own, other in ((first_peer, first, joining), (join_peer, joining, first)):
             accepted = setup_state.request(peer, "read", gpu=own["gpu"])
             if not accepted or accepted.get("proof") != proof or accepted.get("partner") != other["gpu"]:
                 raise ValueError("Membership receipt changed during verification")
+            if own["role"] == "join" and changed_login and accepted.get("peer") != first_peer:
+                raise ValueError("The joining member did not confirm the verified first login")
     except (OSError, RuntimeError, ValueError) as error:
         print("Collective verified. Membership reconciliation is incomplete. Repeat the same apply to repair both records.")
         raise ValueError(str(error)) from error
@@ -288,10 +294,19 @@ def run(args):
     saved = setup_state.read()
     role = role_selection(args, saved)
     fields = intent_fields(args, role, saved)
+    contact = fields["peer"]
+    if saved and saved["role"] == role == "join" and contact != saved["peer"]:
+        if not (saved.get("partner") or fields["expected_first"]):
+            raise ValueError("Supply the first Spark's UUID/GPU/port handoff to verify its changed login")
+        # Retain the old locator across failures. Pair acceptance publishes the new one with the proof.
+        fields["peer"] = saved["peer"]
     node = commission.inspect_nodes([LOCAL], program)[0]
     check_node(node)
     proposed = setup_state.propose_intent(saved, node["gpu_digest"], **fields)
     print("Selected role:", role)
+    if saved and saved.get("cluster"):
+        print("Recorded cluster ID:", saved["cluster"])
+        print("Recorded QSFP socket:", saved["port"])
     if proposed.get("partner"):
         print("A previous pair membership exists. Current health requires live verification of both members.")
     stage = setup_providers.plan(role)
@@ -304,21 +319,21 @@ def run(args):
     print("Local setup plan:", overall)
     if args.action == "plan":
         if role == "join":
-            return join_pair(proposed["peer"], LOCAL, "plan", program, bundle, proposed) or int(overall == "insufficient")
+            return join_pair(contact, LOCAL, "plan", program, bundle, proposed) or int(overall == "insufficient")
         if role == "first" and overall == "no-change":
             handoff(saved)
         return int(overall == "insufficient")
     if args.action is None:
         if role == "join":
-            join_pair(proposed["peer"], LOCAL, "plan", program, bundle, proposed)
+            join_pair(contact, LOCAL, "plan", program, bundle, proposed)
         if input("Apply the local setup plan? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Setup stopped after preview.")
             return 0
     with setup_state.local_apply_lock():
-        return apply_local(node, fields, proposed, program, bundle)
+        return apply_local(node, fields, proposed, contact, program, bundle)
 
 
-def apply_local(node, fields, proposed, program, bundle):
+def apply_local(node, fields, proposed, contact, program, bundle):
     from . import setup_providers
     role = proposed["role"]
     fields["cluster"] = proposed["cluster"]
@@ -338,7 +353,7 @@ def apply_local(node, fields, proposed, program, bundle):
     if role == "first":
         handoff(ready)
     elif role == "join":
-        return join_pair(ready["peer"], LOCAL, "apply", program, bundle, ready)
+        return join_pair(contact, LOCAL, "apply", program, bundle, ready)
     else:
         print("Standalone Spark ready.")
     return 0
