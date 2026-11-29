@@ -23,6 +23,12 @@ For the selected row, review the plan and run the same command with `--apply`. T
 
 The first member can wait for the second without the cable. Before pair qualification connect the same QSFP socket on both machines and inspect both ConnectX paths. Port 0 is the default. An already connected cable can stay in place. The management login and the collective use their respective management and fabric interfaces. [Cable checkpoint](cluster-onboarding.md#connect-the-cable)
 
+## Stage the cluster before the desktop
+
+Add `--cluster-only` to the local setup commands when proving a cable or recovering an existing fleet first. Choose and preview the role on each node as usual. The first member supplies the same private handoff. Both nodes verify management access, their selected user-owned GPU runtime, and standalone computation. The join still requires a real distributed GPU result and matching records on both Sparks.
+
+An existing verified Tailscale service can satisfy this stage on a Spark with a separately owned user profile or an older Nix installation. A new management service still uses the pinned Nix bootstrap and normal enrollment. The wizard records the completed scope. Return to the same account and run `./sparkwerx setup --plan` without the scope flag to preview the complete factory software, local sessions and firmware setup.
+
 ## Remote fleet administration
 
 A workstation checkout with no arguments shows the fleet commands. For a reachable machine, `./sparkwerx onboard --plan "$LOGIN"`, `onboard --apply` and `qualify` inspect the runtime, provision it and test the GPU. The two-destination `onboard` path can provision and qualify a direct pair. These commands have physical acceptance evidence. The local setup wizard creates the ordinary user's role declaration and qualifies the complete local baseline. [Fleet commands](cluster-onboarding.md) · [Physical fleet evidence](qualification.md)
