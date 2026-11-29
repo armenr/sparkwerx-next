@@ -2,6 +2,8 @@
 
 SparkWerx targets the latest stable upstream release for each explicitly managed dependency. Recheck upstream when first selecting a dependency, when reviewing an update, and when qualifying a release as current. NVIDIA's Spark release and OTA channel supplies the supported hardware stack. Flake inputs released as coordinated branches follow the newest verified compatible set. Upstream dependencies inside a package keep that project's build lock unless SparkWerx deliberately takes ownership of an override.
 
+Build native ARM64 software from the pinned upstream source release whenever feasible. For closed-source software, prefer an authenticated native ARM64 vendor payload packaged through Nix. Flatpak and AppImage are fallback formats that require a recorded package-specific reason. Configure Wayland, XWayland and portals per application or session. The flake can also own the exact artifacts installed in a dedicated user venv. Firmware payloads and flashing stay with the manufacturer’s supported provider. SparkWerx owns scheduling, notification and update policy.
+
 ## Discover and record
 
 1. Identify the upstream publisher and its production release channel. Use official stable metadata, signed releases or the release index appropriate to the project. Check architecture and platform support. Some projects publish tags for several product lines or leave old maintenance releases marked latest. Check the project's ordering and release conventions. Treat conflicting feeds, inaccessible upstreams and unavailable artifacts as unresolved.
