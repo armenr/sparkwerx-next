@@ -449,6 +449,7 @@ class SetupTests(unittest.TestCase):
                 row["pci_bdf"] = row["pci_bdf"][:-1] + "1"
         code, handoff = self.run_cli("setup", "--apply", "--role", "first", "--cluster", "render-lab", "--port", "1")
         self.assertEqual(code, 0, handoff)
+        self.assertIn("connect the NVIDIA cluster cable to QSFP port 1 on both Sparks", handoff)
         first = self.state(FIRST)
         selector = f"{first['cluster']}/{first['gpu']}/1"
         self.assertIn(selector, handoff)

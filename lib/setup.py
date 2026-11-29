@@ -111,6 +111,10 @@ def handoff(state):
         print("A sibling is recorded. A live pair check requires both members.")
         return
     print("First member ready. Prepare the second Spark and choose Join an existing cluster.")
+    socket = state["port"]
+    position = " (nearest the ordinary Ethernet jack)" if socket == 0 else ""
+    print(f"Before joining, connect the NVIDIA cluster cable to QSFP port {socket}{position} on both Sparks.")
+    print("Keep the ordinary management network connected during the join.")
     if state.get("name"):
         print("Cluster name:", state["name"])
     print("Cluster handoff:", f"{state['cluster']}/{state['gpu']}/{state['port']}")
