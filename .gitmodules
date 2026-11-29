@@ -1,0 +1,3 @@
+[submodule ".vendor/elev8-skills"]
+	path = .vendor/elev8-skills
+	url = https://github.com/elev8-labs/SKILLS.git

@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Preview standalone or paired Spark onboarding over existing Tailscale SSH access."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+LABEL = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
+
+
+@dataclass
+class Node:
+    eligible: bool
+    boot_digest: str
+    gpu_digest: str
+    carriers: list
+
+
+def dns_name(value):
+    return (isinstance(value, str) and len(value) <= 253 and
+            not re.fullmatch(r"[.0-9]+", value) and
+            all(LABEL.fullmatch(part) for part in value.split(".")))
+
+
+def destination(value):
+    account, sep, peer = value.partition("@")
+    if not sep or not ACCOUNT.fullmatch(account) or not dns_name(peer):
+        raise argparse.ArgumentTypeError("expected a Unix account and Tailscale DNS name (USER@PEER)")
+    return value
+
+
+def inspect(peer, program):
+    try:
+        result = subprocess.run(
+            ["tailscale", "ssh", peer, "python3 -"], input=program,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=25,
+        )
+    except FileNotFoundError:
+        return None, "Tailscale CLI unavailable on the management workstation"
+    except subprocess.TimeoutExpired:
+        return None, "SSH inspection timed out"
+    except OSError:
+        return None, "could not start Tailscale SSH"
+    if result.returncode:
+        return None, "SSH inspection failed; check peer access and remote Python 3"
+    try:
+        facts = json.loads(result.stdout)
+    except (ValueError, UnicodeError):
+        return None, "remote inspection returned unreadable data"
+    if not isinstance(facts, dict):
+        return None, "remote inspection returned an unexpected format"
+    return facts, None
+
+
+def scalar(facts, key, pattern):
+    value = facts.get(key)
+    if isinstance(value, str) and len(value) <= 120 and re.fullmatch(pattern, value):
+        return value
+    return None
+
+
+def report(peer, facts, error):
+    requested, alias = peer.split("@")
+    print(f"\nPeer: {alias}")
+    if error:
+        print(f"  Inspection: {error}")
+        return Node(False, "", "", [])
+
+    account = scalar(facts, "account", ACCOUNT)
+    hostname = facts.get("hostname")
+    hostname = hostname if dns_name(hostname) else None
+    architecture = scalar(facts, "architecture", r"[A-Za-z0-9_-]+")
+    model = scalar(facts, "model", r"[A-Za-z0-9_ ,.()-]+")
+    release = scalar(facts, "dgx_release", r"[0-9]+(?:[.][0-9]+)+(?:[-+][A-Za-z0-9.-]+)?")
+    kernel = scalar(facts, "kernel", r"[A-Za-z0-9._+-]+")
+    gpu = scalar(facts, "gpu", r"[A-Za-z0-9_ ().-]+")
+    print(f"  Unix account: {account or 'unknown'} | OS hostname: {hostname or 'unknown'}")
+    print(f"  Model: {model or 'unknown'} | Architecture: {architecture or 'unknown'}")
+    print(f"  DGX OS: {release or 'unknown'} | Kernel: {kernel or 'unknown'} | GPU: {gpu or 'unknown'}")
+    nix = facts.get("nix")
+    print("  Nix:", "present" if nix is True else "absent" if nix is False else "unknown")
+    route = facts.get("ordinary_ipv4_default")
+    print("  Ordinary physical IPv4 default route:",
+          "observed" if route is True else "not observed" if route is False else "unknown")
+
+    issues = []
+    if not account or account != requested:
+        issues.append("requested Unix account could not be confirmed")
+    if not hostname:
+        issues.append("OS hostname unavailable")
+    if architecture != "aarch64" or re.sub(r"[ _-]", "", model or "").lower() != "nvidiadgxspark":
+        issues.append("ARM64 DGX Spark hardware could not be confirmed")
+    if not gpu or not re.search(r"\bGB10\b", gpu, re.I):
+        issues.append("working GB10 GPU could not be confirmed")
+    if not release or not kernel:
+        issues.append("DGX OS or running kernel unavailable")
+    print("  Inspection:", ", ".join(issues) if issues else "Spark and management access verified")
+
+    carriers = []
+    ports = facts.get("interfaces")
+    if isinstance(ports, list):
+        for port in ports:
+            if not isinstance(port, dict):
+                carriers.append(None)
+                continue
+            name = scalar(port, "name", r"[A-Za-z0-9_.-]{1,15}")
+            if not name:
+                carriers.append(None)
+                continue
+            raw = port.get("carrier")
+            carrier = raw if isinstance(raw, bool) else None
+            speed = port.get("speed_mbps")
+            speed_text = f", {speed} Mb/s" if carrier and type(speed) is int and speed > 0 else ""
+            print(f"  ConnectX-7 {name}: carrier "
+                  f"{'up' if carrier is True else 'down' if carrier is False else 'unknown'}{speed_text}")
+            carriers.append(carrier)
+    if not carriers:
+        print("  ConnectX-7 Ethernet interfaces: none visible or inventory unavailable")
+    return Node(not issues, scalar(facts, "boot_digest", r"[a-f0-9]{64}") or "",
+                scalar(facts, "gpu_digest", r"[a-f0-9]{64}") or "", carriers)
+
+
+def pair_plan(hosts):
+    first, second = hosts
+    gpu_comparable = bool(first.gpu_digest and second.gpu_digest)
+    boot_comparable = bool(first.boot_digest and second.boot_digest)
+    carriers = [host.carriers for host in hosts]
+    status = "unknown"
+    result = 0
+    if not all(host.eligible for host in hosts):
+        result = 1
+        next_step = "Resolve the reported inspection issues, then rerun the preview."
+    elif ((gpu_comparable and first.gpu_digest == second.gpu_digest) or
+          (boot_comparable and first.boot_digest == second.boot_digest)):
+        result = 1
+        next_step = "Both destinations reported the same GPU or boot identity. Select two distinct Sparks."
+    elif not (gpu_comparable or boot_comparable):
+        result = 1
+        next_step = "Could not distinguish the two machines. Check access to GPU UUIDs or boot IDs on both, then retry."
+    elif all(any(port is True for port in ports) for ports in carriers):
+        status = "connected-unverified"
+        next_step = "Confirm the cable endpoints, then verify direct peer reachability and the RDMA/NCCL data path."
+    elif all(ports and all(port is False for port in ports) for ports in carriers):
+        status = "disconnected"
+        next_step = ("Check the supported cable between port 0 on each Spark (nearest the ordinary Ethernet jack). "
+                     "Connect it if unplugged, then rerun the preview.")
+    else:
+        next_step = ("ConnectX-7 evidence is incomplete or asymmetric. Inspect port 0 on both Sparks "
+                     "(nearest the ordinary Ethernet jack); if unplugged, connect the supported cable "
+                     "and rerun the preview. If already connected, compare the ibdev2netdev port mappings on both hosts.")
+    print(f"\nLink: {status}")
+    print("Peer-to-peer ordinary LAN reachability, RDMA and NCCL are unverified.")
+    print(f"Next: {next_step}")
+    return result
+
+
+def standalone_plan(host):
+    if not host.eligible:
+        print("\nStandalone: unknown")
+        print("Next: Resolve the reported inspection issues, then rerun the standalone preview.")
+        return 1
+    print("\nStandalone: inspected")
+    print("Next: Review this inventory before selecting a single-node provisioning release. No release was applied.")
+    return 0
+
+
+def add_onboard(commands):
+    onboard = commands.add_parser("onboard", description=__doc__, allow_abbrev=False,
+                                  usage="%(prog)s [-h] --plan USER@PEER [USER@PEER]")
+    onboard.add_argument("--plan", required=True, action="store_true",
+                         help="inspect one standalone Spark or two candidate cluster members")
+    onboard.add_argument("peers", nargs="+", type=destination, metavar="USER@PEER")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", required=True)
+    add_onboard(commands)
+    cluster = commands.add_parser("cluster", help="alias for the onboarding preview")
+    add_onboard(cluster.add_subparsers(dest="action", required=True))
+    args = parser.parse_args()
+    if len(args.peers) > 2:
+        parser.error("onboarding currently supports one or two Sparks; choose one standalone node or one pair")
+    try:
+        program = (Path(__file__).resolve().parent / "lib" / "inspect_spark.py").read_bytes()
+    except OSError:
+        sys.exit("Could not read the remote probe. Run SparkWerx from a complete checkout.")
+    print("Read-only Spark onboarding preview")
+    with ThreadPoolExecutor(max_workers=len(args.peers)) as pool:
+        probes = [pool.submit(inspect, peer, program) for peer in args.peers]
+        hosts = [report(peer, *probe.result()) for peer, probe in zip(args.peers, probes)]
+    if len(hosts) == 1:
+        return standalone_plan(hosts[0])
+    return pair_plan(hosts)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
