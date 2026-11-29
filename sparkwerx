@@ -74,7 +74,7 @@ def main():
         return manage_user(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("management", help="inspect or enable Tailscale on this Spark")
+    commands.add_parser("management", help="manage Tailscale, show a private Spark handoff or verify it from a workstation")
     commands.add_parser("sessions", help="inspect and register native graphical logins")
     commands.add_parser("system", help="inspect or trial an optional System Manager generation")
     commands.add_parser("firmware", help="check factory firmware and manage scheduled maintenance")

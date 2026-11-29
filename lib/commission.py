@@ -90,7 +90,8 @@ def report(node):
     if node.get("inspection_error"):
         print("  Inspection:", node["inspection_error"])
         return
-    print(f"  Unix account: {node['account'] or 'unknown'} | OS hostname: {node['hostname'] or 'unknown'}")
+    if node["peer"] != LOCAL:
+        print(f"  Unix account: {node['account'] or 'unknown'} | OS hostname: {node['hostname'] or 'unknown'}")
     print(f"  Model: {node['model'] or 'unknown'} | Architecture: {node['architecture'] or 'unknown'}")
     print(f"  DGX OS: {node['dgx_release'] or 'unknown'} | Kernel: {node['kernel'] or 'unknown'}"
           f" | GPU: {node['gpu'] or 'unknown'}")
@@ -99,7 +100,9 @@ def report(node):
     route = node["ordinary_ipv4_default"]
     print("  Ordinary physical IPv4 default route:",
           "observed" if route is True else "not observed" if route is False else "unknown")
-    print("  Inspection:", ", ".join(node["issues"]) or "Spark and management access verified")
+    success = ("Local Spark and Unix account verified. Workstation SSH has not been tested by this probe."
+               if node["peer"] == LOCAL else "Spark and requested SSH login verified")
+    print("  Inspection:", ", ".join(node["issues"]) or success)
     if not isinstance(node["interfaces"], list) or not node["interfaces"]:
         print("  ConnectX-7 Ethernet interfaces: none visible or inventory unavailable")
         return

@@ -145,8 +145,8 @@ class BootstrapTests(unittest.TestCase):
         self.commands.assert_not_called()
 
     def test_private_handoff_checks_account_dns_and_stable_id(self):
-        def result(account="ada", dns="spark.example.test.", stable="fixture-id"):
-            return subprocess.CompletedProcess([], 0, json.dumps([account, dns, stable]))
+        def result(account="ada", dns="spark.example.test", stable="fixture-id"):
+            return subprocess.CompletedProcess([], 0, json.dumps({"identity": [account, dns, stable]}))
         self.commands.side_effect = None
         self.commands.return_value = result()
         managed = self.base / "tailscale"
@@ -235,7 +235,9 @@ class BootstrapTests(unittest.TestCase):
 class ActivationCommandTests(unittest.TestCase):
     def test_interrupted_verified_command_cleans_its_private_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp) / "bootstrap"
+            root.mkdir()
+            (root.parent / "lib").symlink_to(Path(builder.__file__).resolve().parent.parent / "lib", target_is_directory=True)
             (root / "management.py").write_text(
                 "import pathlib, signal, sys\nprint(pathlib.Path(sys.argv[0]).parent, flush=True)\nsignal.pause()\n"
             )

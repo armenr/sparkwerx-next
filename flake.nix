@@ -83,6 +83,9 @@
             cd app
             chmod u+w .
             cp -R ${./tests} tests
+            chmod u+w bootstrap
+            cp ${./bootstrap/package.py} bootstrap/package.py
+            cp ${./bootstrap/tailscaled.service} bootstrap/tailscaled.service
             ${operatorFor system}/bin/sparkwerx onboard --help > /dev/null
             ${pkgs.python3}/bin/python3 -B -m unittest discover -s tests
             touch "$out"

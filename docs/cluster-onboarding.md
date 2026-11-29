@@ -24,6 +24,8 @@ A successful node inspection prints `Standalone: inspected`. The subsequent `Con
 
 When a source build is needed, apply verifies the archive, builds NCCL 2.32.7 against factory CUDA and activates a dedicated venv under `~/.local/share/sparkwerx/current`. The build log is `~/.local/share/sparkwerx/build.log` on that Spark. Qualify uses factory cuBLAS to scale a vector on the local GPU and checks all 1,048,576 returned values. Look for `Qualification: standalone cuBLAS vector scaling verified` and `Configuration plan: no-change`. The local run works with the cluster cable unplugged. [Pinned build recipe](../lib/standalone_node.py)
 
+Before first workstation access, run `./sparkwerx management handoff` on the Spark as the intended Unix user. Enter its private login and stable device ID at the workstation's `./sparkwerx management verify` prompts. The local hardware probe alone cannot verify a workstation SSH login. [First-contact procedure](management-bootstrap.md#verify-first-contact-from-a-workstation)
+
 ## Select a portable NCCL runtime
 
 Use `--runtime-bundle DIR` to deploy the same NCCL library across Sparks. From the pinned checkout, build the portable output with an ARM64 Linux Nix builder.

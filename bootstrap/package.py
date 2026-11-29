@@ -28,6 +28,9 @@ def package(pin_file, archive, output):
         digests = {key: hashlib.sha256(value).hexdigest() for key, value in files.items() if key != "__main__.py"}
         if digests != pin["files"]:
             raise ValueError("The management files differ from the pinned release manifest")
+        files["lib/__init__.py"] = b""
+        for module in ("management_identity.py", "tailscale_cli.py"):
+            files["lib/" + module] = (source.parent / "lib" / module).read_bytes()
         files["release.json"] = json.dumps(pin, sort_keys=True).encode("ascii")
         for key, value in files.items():
             # Fixed ZIP timestamps make the digest independent of the build time.

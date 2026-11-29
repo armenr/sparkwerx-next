@@ -190,8 +190,18 @@ def apply():
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="sparkwerx management", description=__doc__)
-    parser.add_argument("action", choices=("plan", "apply"))
+    parser.add_argument("action", choices=("plan", "apply", "handoff", "verify"),
+                        help="plan or apply the local provider, show the private Spark handoff, or verify it from a workstation")
     args = parser.parse_args(argv)
+    if args.action in ("handoff", "verify"):
+        try:
+            if args.action == "handoff":
+                bootstrap.show_handoff()
+            else:
+                bootstrap.prompt_verify()
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            parser.exit(1, f"Management check stopped. {error}\n")
+        return 0
     state = inspect() if args.action == "plan" else apply()
     print("Selected Tailscale " + (state["selected_version"] or "unknown")
           + " | active daemon " + (state["active_version"] or "unknown")

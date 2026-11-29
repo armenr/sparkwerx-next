@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import hashlib
+import inspect as source_inspection
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,9 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+
+from lib import management_identity, tailscale_cli
+from lib.management_identity import enrollment_identity
 
 
 BASE = Path("/opt/sparkwerx-tailscale")
@@ -251,48 +255,71 @@ def enroll():
     report = tail_json("status", "--json", "--peers=false")
     if report.get("BackendState") != "Running" or not TUNNEL.exists():
         raise ValueError("Kernel Tailscale login is incomplete. Keep the console and retry apply.")
-    dns, node = enrollment_identity(report["Self"])
-    print("Private workstation handoff")
+    enrollment_identity(report.get("Self"))
+    print("To show the private login and stable device ID, run management handoff as the ordinary Spark user.")
+
+
+def local_identity():
+    return management_identity.current_identity(BASE / "tailscale", PATH)
+
+
+def show_handoff():
+    if platform.system() != "Linux" or platform.machine() != "aarch64":
+        raise ValueError("Run management handoff on the ARM64 Spark. Run management verify on the workstation.")
+    account, dns, node = local_identity()
+    print("Private management handoff")
+    print("Unix account:", account)
     print("Assigned DNS name:", dns)
+    print("Workstation login:", f"{account}@{dns}")
     print("Stable node ID:", node)
 
 
-def enrollment_identity(node):
-    if not isinstance(node, dict) or not isinstance(node.get("DNSName"), str):
-        raise ValueError("The daemon did not provide a valid DNS name")
-    dns = node["DNSName"].removesuffix(".").lower()
-    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-    ident = node.get("ID")
-    if (len(dns) > 253 or "." not in dns or not all(re.fullmatch(label, p) for p in dns.split("."))
-            or not isinstance(ident, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", ident)):
-        raise ValueError("The daemon did not provide a valid DNS name and stable node ID")
-    return dns, ident
-
-
 def verify_handoff(destination, expected_id):
-    account, _, host = destination.partition("@")
-    host, expected_id = enrollment_identity({"DNSName": host, "ID": expected_id})
-    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", account):
-        raise ValueError("Enter the created Unix account and assigned tailnet DNS name")
-    # Obtain the stable ID from the local daemon on the actual SSH endpoint.
-    # No peer inventory, machine keys or IP addresses leave the remote worker.
-    worker = """import json, os, pwd, subprocess
-r = subprocess.run(['/opt/sparkwerx-tailscale/tailscale', 'status', '--json', '--peers=false'],
-                   check=True, capture_output=True, timeout=10)
-s = json.loads(r.stdout)['Self']
-print(json.dumps([pwd.getpwuid(os.getuid()).pw_name, s['DNSName'], s['ID']]))
-"""
-    # This recovery zipapp also runs standalone, outside the operator checkout.
+    account, _, hostname = destination.partition("@")
+    management_identity.ordinary_login(account)
+    dns, expected_id = enrollment_identity({"DNSName": hostname, "ID": expected_id})
     managed = BASE / "tailscale"
-    cli = str(managed) if managed.is_file() and os.access(managed, os.X_OK) else "tailscale"
-    result = subprocess.run([cli, "ssh", f"{account}@{host}", "python3 -"],
-                            input=worker, capture_output=True, text=True, timeout=45)
+    cli = tailscale_cli.tailscale_cli(managed, PATH)
+    if not cli:
+        raise ValueError("Install or enable the Tailscale CLI on this workstation, then retry.")
+    # Stream the same observer used by the console. A restored Spark needs only
+    # factory Python and its enrolled provider. It does not need the checkout.
+    worker = (source_inspection.getsource(tailscale_cli) + "\n" + source_inspection.getsource(management_identity)
+              + f"\nreport_endpoint(Path({str(managed)!r}), {PATH!r})\n")
+    try:
+        result = subprocess.run([cli, "ssh", f"{account}@{dns}", "/usr/bin/python3 -I -B -"],
+                                input=worker, capture_output=True, text=True, timeout=45)
+    except subprocess.TimeoutExpired:
+        raise ValueError("Tailscale SSH timed out. Check the Spark is online and complete any tailnet approval, then retry.") from None
+    except (OSError, UnicodeError):
+        raise ValueError("The workstation could not run the Tailscale SSH identity check.") from None
     if result.returncode:
-        raise ValueError("Tailscale SSH or the remote identity check failed. Check access and device approval.")
-    user, dns, node = json.loads(result.stdout)
-    if user != account or enrollment_identity({"DNSName": dns, "ID": node}) != (host, expected_id):
-        raise ValueError("The remote login or device identity differs from the physical console handoff")
+        raise ValueError("Tailscale SSH did not complete the remote check. Confirm device visibility, tags and approval, "
+                         "the SSH rule for the requested Unix account, and factory Python on the Spark. For interactive "
+                         "reauthorization, open tailscale ssh USER@ASSIGNED-DNS privately, then repeat verify.")
+    try:
+        reply = json.loads(result.stdout) if len(result.stdout) <= 2048 else None
+    except ValueError:
+        reply = None
+    if reply == {"error": "identity-unavailable"}:
+        raise ValueError("SSH reached an endpoint, but its ordinary account and running Tailscale enrollment could "
+                         "not be read. Run management handoff at the intended Spark console.")
+    identity = reply.get("identity") if isinstance(reply, dict) else None
+    if not isinstance(identity, list) or len(identity) != 3 or not all(isinstance(v, str) for v in identity):
+        raise ValueError("The SSH endpoint returned an unreadable identity. Check its factory Python and management provider.")
+    if identity != [account, dns, expected_id]:
+        raise ValueError("The remote login or device identity differs from the console handoff. "
+                         "Repeat management handoff on the intended Spark and check its assigned login.")
     print("Verified the intended Unix account and the enrolled Spark over Tailscale SSH.")
+
+
+def prompt_verify():
+    try:
+        login = input("Unix account@assigned DNS name from the Spark: ").strip()
+        node = input("Stable node ID from the Spark: ").strip()
+    except EOFError:
+        raise ValueError("Enter both values from the Spark's private management handoff.") from None
+    verify_handoff(login, node)
 
 
 def manage(bundle, action):
@@ -354,11 +381,14 @@ def manage(bundle, action):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
-    for action in ("plan", "apply", "rollback", "verify"):
+    for action in ("plan", "apply", "rollback", "handoff", "verify"):
         modes.add_argument("--" + action, dest="action", action="store_const", const=action)
     action = parser.parse_args().action
     if action == "verify":
-        verify_handoff(input("Unix account@assigned DNS name: ").strip(), input("Stable node ID: ").strip())
+        prompt_verify()
+        return
+    if action == "handoff":
+        show_handoff()
         return
     if platform.system() != "Linux" or platform.machine() != "aarch64":
         raise ValueError("This provider requires ARM64 Linux on the restored Spark")
