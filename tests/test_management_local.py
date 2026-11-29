@@ -123,6 +123,14 @@ class ManagementPlanTests(unittest.TestCase):
         (self.tunnel / "tun_flags").unlink()
         self.assertEqual(local.inspect()["status"], "insufficient")
 
+    def test_external_service_pending_reload_reports_systemd_evidence(self):
+        self.service["NeedDaemonReload"] = "yes"
+        state = local.apply()
+        self.assertEqual(state["status"], "insufficient")
+        self.assertIn("NeedDaemonReload=yes", state["message"])
+        self.assertIn("systemctl cat tailscaled.service", state["message"])
+        self.run.assert_not_called()
+
     def ssh_worker(self):
         proc = self.root / "proc"
         main = proc / self.service["MainPID"]

@@ -73,3 +73,7 @@ On November 29, 2026, both ordinary accounts ran the wizard from public revision
 | First Spark, rank 1 | 2.982 ms | 36,013,304 | 36,012,640 |
 
 The workstation retained both matching receipts, the private recovery handoff and a copy of the selected portable NCCL library verified against its SHA-256. This records the pre-wipe pair. Full application installation, physical desktop logins and rejoin after factory recovery have their own acceptance checks. [Recovery procedure](factory-recovery.md)
+
+At `bde6338`, the joining Spark's full setup plan selected the release's `#nccl-portable`. Its cluster-only plan verified the installed runtime. The workstation repeated the role-aware join with the archived bundle. Both GPUs verified all 1,048,576 results over two send and two receive NET/IB channels per rank. Eight 4 MiB reductions took 3.034 ms on the slower rank. The workstation and joining Spark both reread the new receipt and reported `Join plan: no-change`.
+
+The joining Spark separately reported `Local setup plan: insufficient` because its existing Tailscale 1.102.4 service had `NeedDaemonReload=yes` in systemd. It was active, enabled, and reachable over SSH. The cluster test used ordinary accounts. The existing service owner's unit review is open. [Management inspection](management-bootstrap.md#enroll-from-the-spark-console)

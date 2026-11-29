@@ -112,8 +112,12 @@ def inspect():
                     return dict(state, message="The kernel tunnel device /dev/net/tun is unavailable.")
                 return dict(state, status="changes", enrolled=False, run_ssh=False, kernel_tunnel=False,
                             message="Install the pinned system service and enroll this Spark.")
-        elif service["LoadState"] != "loaded" or service["NeedDaemonReload"] != "no":
-            return dict(state, message="Review the loaded Tailscale systemd service and its on-disk unit.")
+        elif service["LoadState"] != "loaded":
+            return dict(state, message="The existing tailscaled.service is not loaded. Inspect systemctl status tailscaled.service.")
+        elif service["NeedDaemonReload"] != "no":
+            return dict(state, message="systemd could not confirm the current unit matches the on-disk configuration "
+                        f"(NeedDaemonReload={service['NeedDaemonReload']}). Review systemctl cat tailscaled.service "
+                        "with the provider owner, then rerun the plan.")
         cli = tailscale_cli()
         if not cli:
             return dict(state, message="The existing provider needs an accessible Tailscale CLI.")

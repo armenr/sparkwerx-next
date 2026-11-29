@@ -16,6 +16,8 @@ On a clean Spark, the first plan identifies the selected Tailscale version and t
 
 The final plan reports the selected and active daemon versions, systemd ownership, boot activation, enrollment, Tailscale SSH preference and kernel tunnel. For the SparkWerx provider, `no-change` also verifies the pinned hashes and ownership of both binaries and the unit, the expected systemd links, the active daemon version and disabled automatic updates. An older or altered managed installation needs review from its owning release. The SparkWerx CLI is available at `/opt/sparkwerx-tailscale/tailscale`. Use the workstation verification below to check the actual SSH route and Unix login. A sign-in attempt waits up to five minutes for approval. If it times out or the terminal closes, repeat the same apply command to resume. An existing compatible service that is ready at boot keeps its current version and owner. If its enrollment or SSH preference needs attention, the plan reports the missing evidence for its owner to resolve.
 
+If an existing service reports `NeedDaemonReload=yes`, SSH can still work with the loaded configuration. Run `systemctl cat tailscaled.service` to review the on-disk unit and drop-ins with its owner. When those files are the intended configuration, its administrator can run `sudo systemctl daemon-reload` and repeat the management plan. This reloads systemd's unit definitions across the host. Keep the console available for any separate service maintenance.
+
 ## Prepare the bundle on the management workstation
 
 This also provides an installation path for a Spark that has factory Python and no local Nix. A management workstation can use the same bundle to verify the enrolled Spark's identity.
