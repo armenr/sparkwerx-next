@@ -7,6 +7,7 @@ import os
 import select
 import signal
 import tarfile
+from contextlib import redirect_stdout
 from pathlib import Path
 import subprocess
 import tempfile
@@ -54,6 +55,7 @@ class BootstrapTests(unittest.TestCase):
     def systemctl(self, args, **_kwargs):
         state = self.service.return_value
         if "daemon-reload" in args:
+            state["NeedDaemonReload"] = "no"
             if (self.units / m.UNIT).exists():
                 state.update(LoadState="loaded", FragmentPath=str(self.base / m.UNIT))
             else:
@@ -61,7 +63,9 @@ class BootstrapTests(unittest.TestCase):
         elif "enable" in args:
             link = self.units / "multi-user.target.wants" / m.UNIT
             link.symlink_to(self.base / m.UNIT)
-            state.update(UnitFileState="enabled")
+            # Noble systemd 255 marks the unit stale when the wants link is
+            # created without reloading. Starting the unit does not clear it.
+            state.update(UnitFileState="enabled", NeedDaemonReload="yes" if "--no-reload" in args else "no")
         elif "start" in args:
             state.update(ActiveState="active", MainPID="100")
         elif "stop" in args:
@@ -165,6 +169,55 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "override"):
             m.manage(self.bundle, "apply")
         self.assertEqual(self.commands.call_count, 1)
+        self.enroll.assert_not_called()
+
+    def test_enable_reloads_and_rechecks_effective_unit_before_start(self):
+        def override_on_enable(args, **kwargs):
+            self.systemctl(args, **kwargs)
+            if "enable" in args and "--no-reload" not in args:
+                self.service.return_value["DropInPaths"] = "/etc/foreign.conf"
+
+        self.commands.side_effect = override_on_enable
+        with self.assertRaisesRegex(ValueError, "override"):
+            m.manage(self.bundle, "apply")
+        self.assertEqual([call.args[0] for call in self.commands.call_args_list], [
+            [m.SYSTEMCTL, "daemon-reload"], [m.SYSTEMCTL, "enable", m.UNIT],
+        ])
+        self.enroll.assert_not_called()
+
+    def seed_interrupted_install(self):
+        # The old installer started the pinned service, then stopped before
+        # enrollment because its final inspection observed NeedDaemonReload=yes.
+        m.install(self.bundle, json.loads(self.bundle.read("release.json")))
+        (self.units / m.UNIT).symlink_to(self.base / m.UNIT)
+        (self.units / "multi-user.target.wants" / m.UNIT).symlink_to(self.base / m.UNIT)
+        self.service.return_value.update(LoadState="loaded", FragmentPath=str(self.units / m.UNIT),
+                                         ActiveState="active", MainPID="100", UnitFileState="enabled",
+                                         NeedDaemonReload="yes")
+
+    def test_plan_and_apply_resume_owned_stale_service_without_restart(self):
+        self.seed_interrupted_install()
+        with redirect_stdout(io.StringIO()) as output:
+            m.manage(self.bundle, "plan")
+        self.assertIn("reload", output.getvalue().lower())
+        self.commands.assert_not_called()
+        self.enroll.assert_not_called()
+        m.manage(self.bundle, "apply")
+        self.commands.assert_called_once_with([m.SYSTEMCTL, "daemon-reload"], check=True)
+        self.enroll.assert_called_once_with()
+
+    def test_resume_refuses_override_revealed_by_reload_before_enrollment(self):
+        self.seed_interrupted_install()
+
+        def override_on_reload(args, **kwargs):
+            self.systemctl(args, **kwargs)
+            if "daemon-reload" in args:
+                self.service.return_value["DropInPaths"] = "/etc/foreign.conf"
+
+        self.commands.side_effect = override_on_reload
+        with self.assertRaisesRegex(ValueError, "override"):
+            m.manage(self.bundle, "apply")
+        self.commands.assert_called_once_with([m.SYSTEMCTL, "daemon-reload"], check=True)
         self.enroll.assert_not_called()
 
     def test_installed_running_release_needs_no_systemd_command(self):
