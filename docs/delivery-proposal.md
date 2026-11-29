@@ -1,12 +1,12 @@
 # Delivering SparkWerx as a team
 
-**Delivery direction, November 29, 2026.** Commission the two existing Sparks automatically from a clean workstation checkout, using the same per-node setup a standalone owner would run. The operator should be able to interrupt setup, recover and repeat it using the published guide.
+**Delivery direction, November 29, 2026.** Start from a factory-fresh DGX with its Ubuntu graphical desktop. Deliver three on-device roles and a remote fleet administrator entry point from one repository. Use one accepted release to stage, qualify, factory-recover the approved pilot and redeploy. [Operator journeys](operator-journeys.md) · [Graphical baseline](software-inventory.md#selected-for-v1)
 
 ## Product milestones
 
-The [fleet delivery sequence](../README.md#proposed-delivery-sequence) orders the physical trials. The first automated cluster run tests whether SparkWerx can adopt two modified installations. The immediate wipe and rejoin of the pilot tests whether that result depended on manual setup. Exercise interruption and rollback in disposable ARM64 Linux before the corresponding physical trial. Once the recovery result is repeatable, compare a representative workload on one and two Sparks and use the measured bottleneck to guide tuning.
+The [fleet delivery sequence](../README.md#proposed-delivery-sequence) orders the trials. Remote administration has qualified the existing pair. On-device onboarding needs its own acceptance. The surviving sibling is the recovery reference. Returning the modified pilot to factory graphical mode is an operational task, optional general migration work is secondary.
 
-## First work package
+## Initial work package and historical findings
 
 **Decision, November 29, 2026.** Start with a read-only change plan for the existing pair. The initial source review examined the pre-public preview and its 17 previously passing tests. A subsequent cabled trial established carrier and IPv6 connectivity on both paths. Distributed GPU qualification and cold recovery remain open. [CLI and pair planner](../sparkwerx) · [Remote probe](../lib/inspect_spark.py) · [Public-command fixtures](../tests/test_onboard_plan.py)
 
@@ -55,7 +55,7 @@ The owner chooses product outcomes and authorizes destructive operations. The ro
 | Fabric and workloads | Own interface discovery, cable commissioning and RDMA/NCCL qualification in the first milestone, then measure the representative workload. Return the tested topology, method and results to the wizard and qualification owners. |
 | Performance research | Take a scoped question once the applicable stock workload is repeatable. Preserve the [kernel research](kernel-experiments.md) and its existing evidence. A result can close an experiment without changing a fleet default. |
 
-For the preview, use the orchestrator plus operator, qualification and documentation peers. A peer can fork a bounded investigation when capacity permits and remains accountable for integrating its result. Give each assignment an outcome, owned interfaces or files, allowed effects and expected evidence. Use native agent messages for immediate findings, contract changes and blockers. Isolate parallel changes in worktrees and give shared files one integrating writer. Coordinate one mutating operator per physical host and a single owner for transactions that change both.
+The orchestrator owns sequencing, shared interfaces, integration and fleet operations. For this delivery direct peers and direct subagents use GPT-6.2 Astra with xhigh reasoning. Their bounded internal agents may use GPT-6.2 Sol or Astra with xhigh reasoning according to task complexity. Assign named responsibilities and isolated worktrees, with one integrating writer per interface. Use native agent messages during work and preserve outcomes in Git and the work spine. One mutating operator owns each host and one coordinator owns pair transactions.
 
 ## Documentation that follows development
 
@@ -63,4 +63,4 @@ During active work, a behavior change triggers a message from the implementer to
 
 Once GitHub is connected, use PR updates and merges to flag changes affecting commands, defaults, recovery, or readiness. The docs peer checks the actual diff and the passing example. On resumption, it compares the last reviewed source revision with the current branch, catches intervening changes, and records the covered revision and any open owner in the existing PR or handoff. A repeated check of the same source should be a no-op. An out-of-session check needs an installed runner whose job is to surface pending work for an authorized writer.
 
-Use GitHub Issues for outcomes and acceptance, the Project for priority and status, PRs for reviewable changes, and Git for decisions, evidence and recovery context. The selected [GitHub issue](https://github.com/armenr/sparkwerx-next/issues/1) owns acceptance. The first increment is the read-only endpoint change plan above.
+Use GitHub Issues for outcomes and acceptance, the Project for priority and status, PRs for reviewable changes, and Git for decisions, evidence and recovery context. The selected [GitHub issue](https://github.com/armenr/sparkwerx-next/issues/1) owns acceptance. The [README](../README.md#current-work) links the current work and remaining physical gates.
