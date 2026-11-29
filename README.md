@@ -14,11 +14,11 @@ A standalone Spark uses its factory CUDA and cuBLAS installation for the local G
 
 ## Current work
 
-The v1 local baseline uses the factory graphical desktop for all three DGX roles. The selected assistant applications are Codex CLI, ChatGPT desktop, Claude Code and Claude Desktop. Headless mode and accelerated headless remote desktop follow v1. [Effective inventory and upstream policy](docs/software-inventory.md#selected-for-v1)
+The v1 baseline starts on a factory-fresh Spark after NVIDIA first boot. Preserve factory GNOME and its settings, add Hyprland and Noctalia login choices, and manage the selected CLI and desktop applications through Nix. First-run setup and periodic maintenance check vendor firmware. [Graphical v1 acceptance](https://github.com/armenr/sparkwerx-next/issues/3) · [Effective inventory](docs/software-inventory.md#selected-for-v1) · [Post-v1 headless and accelerated remote desktop](https://github.com/armenr/sparkwerx-next/issues/7)
 
 Both GB10s passed the standalone check and an eight-iteration NCCL 2.32.7 all-reduce over one cable. Both ranks verified 1,048,576 values, and both ConnectX-7 paths carried traffic. The onboarding plan found zero changes when rerun in reverse node order. [Physical commissioning evidence](docs/qualification.md)
 
-The pilot also passed an ordinary reboot, a fresh standalone GPU test and a second distributed run driven by the locked flake. The remaining physical milestone is factory recovery and rejoining the surviving sibling from the same release. Recovery requires the owner's explicit authorization for the selected machine. [Selected delivery, issue #1](https://github.com/armenr/sparkwerx-next/issues/1) · [Recovery guide](docs/factory-recovery.md)
+The pilot passed an ordinary reboot, a fresh standalone GPU test and a second distributed run driven by the locked flake. The local first-run wizard, graphical sessions and firmware maintenance need separate acceptance. Qualify the pair on the release before requesting explicit approval for the pilot wipe and cold rejoin. [Commissioning](https://github.com/armenr/sparkwerx-next/issues/1) · [Firmware](https://github.com/armenr/sparkwerx-next/issues/8) · [Recovery](docs/factory-recovery.md)
 
 Use the public [legacy repository](https://github.com/armenr/sparkwerx) for historical evidence. Its [graphics branch](https://github.com/armenr/sparkwerx/pull/7) and [separate workstation trial](https://github.com/armenr/sparkwerx/pull/8) have evidence beyond its default branch. The workstation trial used a different machine. Neither draft defines the desired state of these two nodes.
 
@@ -38,11 +38,10 @@ After cluster commissioning and the pilot recovery rehearsal, a repeatable stock
 
 ## Proposed delivery sequence
 
-1. **Inspect the current pair from the Mac.** Use one onboarding command with the two Tailscale logins. Capture the uncabled baseline, explain any missing prerequisites, and guide the operator to the matching ports. The preview must work with no Nix on either Spark.
-2. **Commission the direct link before either wipe.** Detect the interfaces, preview and apply the smallest compatible network changes for each host, keep Tailscale access, and resume after a disconnect. Use the existing accounts. NVIDIA's manual helper assumes a common Unix username and also changes SSH and Docker group membership. Reconcile these differences explicitly before adopting a helper. [NVIDIA setup prerequisites and effects](https://build.nvidia.com/spark/connect-multiple-sparks/advance)
-3. **Accept automated clustering.** Starting from the public workflow, demonstrate a correct two-rank NCCL all-reduce with one GPU per node. Record transport diagnostics and traffic on the intended ConnectX-7 interfaces. Re-run onboarding and verify it proposes no configuration changes. Save the source revision, per-node software versions, and sanitized evidence.
-4. **Rehearse recovery immediately afterward.** Retain the pre-wipe evidence and obtain authorization for the physical wipe. From first boot, regain management access, use the same release to rejoin the surviving sibling, and repeat the collective and no-change check. Exercise install, interrupted retries and rollback in disposable ARM64 Linux before the corresponding host action. [Factory recovery runbook](docs/factory-recovery.md)
-5. **Qualify workloads and optimize.** Run one useful workload and measure the difference between one and two nodes. Use the results to select performance experiments. Nix release freshness and patch retirement apply throughout whenever SparkWerx takes ownership of a dependency.
+1. Exercise clone-on-DGX setup with factory Python and an ordinary account. Check firmware, provision Nix and the user environment, guide Tailscale enrollment, verify the GPU, and repeat for an empty plan.
+2. Start a first member without a sibling. From an additional member, identify the cluster, verify the direct cable and prove a two-rank NCCL all-reduce using numerical results, transport diagnostics and interface counters. Recheck remote fleet administration on the same release.
+3. Present the existing pair’s acceptance evidence. With explicit owner approval, factory-recover only the pilot, rejoin it to the surviving sibling and repeat the checks using the same release. [Factory recovery](docs/factory-recovery.md)
+4. Qualify the graphical sessions, applications, greeter recovery and firmware maintenance for v1. Headless streaming follows v1. Kernel and scheduler experiments follow repeatable stock workload measurements.
 
 ## Onboarding for one or two nodes
 

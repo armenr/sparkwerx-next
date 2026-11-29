@@ -17,7 +17,15 @@ The legacy manifest recorded what was installed, what was selected for a particu
 
 ## Selected for v1
 
-The common graphical profile keeps NVIDIA's GNOME/GDM session and adds Codex CLI, ChatGPT desktop, Claude Code and Claude Desktop alongside ncdu, lazydocker and Devbox. The same profile serves standalone and cluster members. Headless operation, accelerated headless streaming and remote desktop are a post-v1 delivery.
+All three roles start with factory GNOME and its existing settings. The common user environment adds Codex CLI, ChatGPT desktop, Claude Code and Claude Desktop alongside ncdu, lazydocker and Devbox.
+
+| Login choice | v1 acceptance |
+| --- | --- |
+| Factory Ubuntu GNOME | Launch the existing NVIDIA-provided desktop with its settings, keyring and portals. |
+| Hyprland | Register a native ARM64 session at login. Verify its Wayland environment, portal, XWayland clients and logout. |
+| Noctalia | Deliver Shell, Umbriel compositor, the Umbriel desktop portal, Luciole Files and Noctalia Greeter as one packaged experience. Verify the shell and file manager inside the dedicated session. |
+
+Noctalia Greeter uses greetd. It can become the default after real logins and logouts succeed for all three sessions and GDM recovery works. Upstream describes GNOME under greetd as best-effort. Keep desktop configuration scoped per session. Headless mode and hardware-accelerated remote desktop follow graphical v1. [Noctalia projects](https://github.com/noctalia-dev) · [Greeter compatibility](https://docs.noctalia.dev/greeter/troubleshooting/) · [Post-v1 delivery](https://github.com/armenr/sparkwerx-next/issues/7)
 
 Prefer building an upstream source release natively for ARM64 through the flake. Where the publisher supplies only a native executable or desktop package, use its verified ARM64 payload and install through the same Nix generation. Keep desktop entries, MIME/URL handoffs, per-user credentials and sandbox behavior working in the factory session. Check the current upstream channel independently of the lock before promotion. The v1 desktop qualification includes launching the actual applications as the ordinary desktop user.
 

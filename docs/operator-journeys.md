@@ -1,6 +1,6 @@
 # Operator journeys
 
-**Proposed product contract, November 29, 2026.** A clone on a DGX starts setup for the machine in front of the operator. A clone on a management workstation supports administering existing Sparks. Both use the same release, software inventory, plan and qualification checks. The existing two-node acceptance exercised the remote administration path. The first-run local wizard and its clean-boot acceptance are under design.
+**Accepted entry points and baseline, November 29, 2026.** A clone on a factory-fresh DGX starts setup after NVIDIA first boot. A workstation clone supports fleet administration. Both use the same release, inventory and qualification checks. Remote administration has physical acceptance. The local wizard, join handoff and cold-rejoin acceptance are in development.
 
 ## First run on a Spark
 
@@ -19,7 +19,9 @@ After NVIDIA first boot, the owner connects the ordinary management network, log
 3. Install or adopt Tailscale, enable the intended SSH access, and walk the owner through the browser sign-in and any required tailnet approval. Confirm the assigned device and Unix account. The owner enters a sudo password locally when needed. Resume at enrollment on a repeated launch if browser authorization is still pending.
 4. Apply the fleet tools, Codex CLI, Claude Code, ChatGPT desktop and Claude Desktop to the ordinary user's graphical environment. Verify the generation, both CLI entry points, both application launchers and the local GPU. A standalone or first member can finish without a sibling or cable.
 
-Every v1 topology uses the factory GNOME/GDM desktop. Keep the existing display manager, session and NVIDIA graphics stack under their factory owners. A previously headless installation needs a visible migration decision before changing its login session. Validate desktop launch, rendering and sandbox behavior in an ordinary graphical login. Headless mode, accelerated headless remote desktop and streaming form a post-v1 follow-up.
+Every v1 topology starts with the factory GNOME desktop and its settings. Offer Hyprland and the complete Noctalia desktop as additional login choices. Noctalia Greeter with greetd may serve as the default after successful login/logout across all three sessions and a tested return to GDM. [Graphical v1 inventory](software-inventory.md#selected-for-v1)
+
+Check firmware during initial setup and periodically thereafter with a flake-defined systemd service and timer. Notify the operator of available versions, failures and required actions. Support approved updates via the factory provider and eligible automatic application in a maintenance window. Coordinate pair updates one member at a time. Verify the effective version after any required restart. [Firmware delivery](https://github.com/armenr/sparkwerx-next/issues/8) · [NVIDIA update guide](https://docs.nvidia.com/dgx/dgx-spark/os-and-component-update.html)
 
 ## Remote fleet administration
 
@@ -29,7 +31,7 @@ From a Mac or Linux workstation, a checkout offers fleet administration. A DGX o
 
 | Situation | What the operator needs to see |
 | --- | --- |
-| Legacy or manually configured Spark | Existing providers, software and ownership differences. A compatible provider can be adopted. Show a separate migration decision when ownership would change. |
+| Previously modified pilot | Returning its existing headless controller to factory graphical mode is a one-time fleet operation. Reuse compatible state when inexpensive. A general legacy migration is outside v1 acceptance. |
 | Sign-in interrupted, SSH lost, or startup repeated | Which work completed, which external action is pending, and what a retry will change. The same release should converge without reinstalling matching software. |
 | Second Spark arrives later | From the new node, identify the first member and verify authorization. Prompt for the same QSFP socket at both ends when the cable is absent; inspect an already connected cable in place. Management is over the ordinary network. Collective traffic uses ConnectX. |
 | Member rebooted or unreachable | Show recorded membership and last verified evidence separately from current health. Fresh hardware proof requires live endpoints. |
