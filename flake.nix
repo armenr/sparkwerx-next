@@ -22,8 +22,13 @@
         config.allowUnfreePredicate = p:
           builtins.elem (lib.getName p) [ "chatgpt" "claude-code" "claude-desktop" ];
       };
-      claudeCode = userPackages.callPackage ./nix/assistants/claude-code.nix { };
-      mkUserEnvironment = import ./nix/userland { inherit nixpkgs home-manager; };
+      desktops = userPackages.callPackage ./nix/assistants/desktops.nix { };
+      assistantPackages = {
+        inherit (desktops) chatgpt claude-desktop;
+        codex = userPackages.callPackage ./nix/assistants/codex.nix { };
+        claude-code = userPackages.callPackage ./nix/assistants/claude-code.nix { };
+      };
+      mkUserEnvironment = import ./nix/userland { inherit nixpkgs home-manager assistantPackages; };
       capability = lib.concatStringsSep "." (builtins.match "sm_([1-9][0-9]*)([0-9])" release.nccl.cudaArch);
       # Evaluate the NVIDIA license and architecture settings only for the GB10 runtime.
       gpuPackages = import nixpkgs {
@@ -47,7 +52,8 @@
       } // lib.optionalAttrs (system == "aarch64-linux") {
         inherit nccl;
         nccl-portable = ncclPortable;
-        claude-code = claudeCode;
+        inherit (assistantPackages) codex claude-code chatgpt claude-desktop;
+        desktop-policy = desktops.chatgpt.policyManager;
         user-environment = (mkUserEnvironment { }).package;
       });
 
@@ -75,6 +81,7 @@
         } // lib.optionalAttrs (system == "aarch64-linux") {
           nccl = gpuPackages.callPackage ./nix/check-nccl.nix { inherit nccl release; };
           nccl-portable = ncclPortable;
+          codex = pkgs.callPackage ./nix/assistants/check-codex.nix { inherit (assistantPackages) codex; };
           user-environment = import ./nix/userland/check.nix { inherit pkgs mkUserEnvironment; };
         });
     };
