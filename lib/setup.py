@@ -16,6 +16,8 @@ def add_parser(commands, destination):
     for mode in ("plan", "apply"):
         actions.add_argument("--" + mode, dest="action", action="store_const", const=mode)
     setup.add_argument("--role", choices=ROLES)
+    setup.add_argument("--cluster-only", action="store_true",
+                       help="stage management, GPU runtime and role membership on existing Sparks")
     setup.add_argument("--cluster", help="new cluster name or the existing cluster's handoff")
     setup.add_argument("--peer", type=destination, help="permitted USER@DNS of the first Spark for joining")
     setup.add_argument("--port", type=int, choices=(0, 1), help="QSFP socket on both Sparks (default 0)")
@@ -121,7 +123,7 @@ def handoff(state):
 
 def validate_members(first, joining, first_gpu, join_gpu):
     if not first or first["role"] != "first" or first["gpu"] != first_gpu or not first["ready"]:
-        raise ValueError("The selected first Spark has no matching first-member setup with a verified local baseline")
+        raise ValueError("The selected first Spark has no matching first-member setup with verified local GPU readiness")
     if not joining or joining["role"] != "join" or joining["gpu"] != join_gpu:
         raise ValueError("The additional Spark must first select Join an existing cluster in its local wizard")
     if first["cluster"] != joining["cluster"] or first_gpu == join_gpu:
@@ -188,6 +190,7 @@ def join_pair(first_peer, join_peer, action, program, bundle, proposed=None):
         raise
     joining = proposed if proposed is not None else setup_state.request(join_peer, "read", gpu=joining_node["gpu_digest"])
     validate_members(first, joining, first_node["gpu_digest"], joining_node["gpu_digest"])
+    print("Verified local setup scopes:", f"first {first['ready_scope']}, joining {joining['ready_scope'] or 'pending'}")
     if not direct and not joining.get("expected_first") and not joining.get("partner") and first_peer != joining["peer"]:
         raise ValueError("Use the first login recorded by the joining Spark, or supply its full physical handoff locally")
     changed_login = first_peer != joining["peer"]
@@ -197,7 +200,7 @@ def join_pair(first_peer, join_peer, action, program, bundle, proposed=None):
                   and first.get("proof") and first["proof"] == joining.get("proof"))
     print("Membership:", "previous mutual proof recorded" if reciprocal else "pending mutual proof")
     if action == "apply" and not joining["ready"]:
-        raise ValueError("Complete the joining Spark's local baseline before recording a pair")
+        raise ValueError("Complete the joining Spark's local management and GPU checks before recording a pair")
     outcome = {}
     receipt = member_receipt([first_peer, join_peer], [first, joining]) if action == "plan" else None
     rc = commission.handle_pair(peers, nodes, port, action, program, False, True, bundle, outcome, receipt or {})
@@ -309,12 +312,17 @@ def run(args):
         print("Recorded QSFP socket:", saved["port"])
     if proposed.get("partner"):
         print("A previous pair membership exists. Current health requires live verification of both members.")
-    stage = setup_providers.plan(role)
+    cluster_only = args.cluster_only
+    print("Requested setup scope:", "cluster-only" if cluster_only else "full factory baseline")
+    if saved and saved.get("ready_scope"):
+        print("Previously verified setup scope:", saved["ready_scope"])
+    stage = setup_providers.plan(role, cluster_only=cluster_only)
     if stage not in ("no-change", "changes", "insufficient"):
         raise ValueError("The local baseline provider returned an unknown plan")
     commission.handle_standalone(node, "plan", bundle)
     runtime = node["environment_status"]
-    states = [stage, runtime, "no-change" if saved == proposed and local_ready(node, saved) else "changes"]
+    scope_ready = local_ready(node, saved) and (cluster_only or saved["ready_scope"] == "full")
+    states = [stage, runtime, "no-change" if saved == proposed and scope_ready else "changes"]
     overall = "insufficient" if "insufficient" in states else "changes" if "changes" in states else "no-change"
     print("Local setup plan:", overall)
     if args.action == "plan":
@@ -330,17 +338,17 @@ def run(args):
             print("Setup stopped after preview.")
             return 0
     with setup_state.local_apply_lock():
-        return apply_local(node, fields, proposed, contact, program, bundle)
+        return apply_local(node, fields, proposed, contact, program, bundle, cluster_only=cluster_only)
 
 
-def apply_local(node, fields, proposed, contact, program, bundle):
+def apply_local(node, fields, proposed, contact, program, bundle, *, cluster_only=False):
     from . import setup_providers
     role = proposed["role"]
     fields["cluster"] = proposed["cluster"]
-    setup_state.save_intent(node["gpu_digest"], **fields)
+    previous = setup_state.save_intent(node["gpu_digest"], **fields)
     setup_state.begin_apply(node["gpu_digest"], proposed["cluster"])
-    if setup_providers.apply(role):
-        print("Local baseline incomplete. Rerun setup after completing the reported provider step.")
+    if setup_providers.apply(role, cluster_only=cluster_only):
+        print("Local setup incomplete. Rerun setup after completing the reported provider step.")
         return 1
     if commission.handle_standalone(node, "apply", bundle):
         return 1
@@ -348,8 +356,13 @@ def apply_local(node, fields, proposed, contact, program, bundle):
         raise ValueError("The local runtime did not verify after apply")
     if commission.handle_standalone(node, "qualify", bundle):
         return 1
-    ready = setup_state.mark_ready(node["gpu_digest"], proposed["cluster"],
+    scope = "cluster-only" if cluster_only else "full"
+    if cluster_only and local_ready(node, previous) and previous["ready_scope"] == "full":
+        scope = "full"  # An earlier full check still covers this boot and runtime.
+    ready = setup_state.mark_ready(node["gpu_digest"], proposed["cluster"], scope=scope,
                                    boot=node["boot_digest"], environment=node["release_fingerprint"])
+    if cluster_only:
+        print("Local cluster readiness verified. Run ./sparkwerx setup --plan to review the full factory baseline.")
     if role == "first":
         handoff(ready)
     elif role == "join":

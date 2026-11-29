@@ -16,7 +16,21 @@ def management_status(observation):
     return observation["status"]
 
 
-def plan(role):
+def plan(role, *, cluster_only=False):
+    if cluster_only:
+        print(f"Cluster-only setup for the {role} role")
+        status = management_status(management_local.inspect())
+        if status == "changes":
+            # Enrollment builds the pinned management bundle with Nix. Existing
+            # verified management does not need this runtime or account setup.
+            try:
+                _, message = userland.inspect_runtime()
+                print(message)
+            except userland.ERRORS as error:
+                print(f"Cannot prepare Nix for management enrollment: {error}")
+                return "insufficient"
+        return status
+
     from . import setup_firmware, setup_sessions
 
     print(f"Factory baseline for the {role} role")
@@ -32,7 +46,15 @@ def plan(role):
     return "changes" if "changes" in statuses else "no-change"
 
 
-def apply(role):
+def apply(role, *, cluster_only=False):
+    if cluster_only:
+        status = management_status(management_local.inspect())
+        if status == "no-change":
+            return 0
+        if status != "changes" or userland.ensure_nix():
+            return 1
+        return int(management_status(management_local.apply()) != "no-change")
+
     from . import setup_firmware, setup_sessions
 
     # Detect account or management conflicts before installing the runtime.

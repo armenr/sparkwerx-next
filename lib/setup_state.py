@@ -56,15 +56,17 @@ def _login_ok(peer):
 
 def _validate(state):
     keys = {"gpu", "role", "cluster", "name", "peer", "port", "ready", "partner", "proof", "expected_first"}
-    keys.update(("boot", "environment"))
+    keys.update(("boot", "environment", "ready_scope"))
     _require(isinstance(state, dict) and state.keys() == keys, "Unrecognized setup state.")
     gpu, role = state["gpu"], state["role"]
     _require(_digest_ok(gpu) and type(state["ready"]) is bool, "Invalid local GPU identity or readiness.")
+    _require(state["ready_scope"] in (("cluster-only", "full") if state["ready"] else (None,)),
+             "Invalid local setup verification scope.")
     _require(role in ("first", "join", "standalone"), "Unknown setup role.")
     _require(all(value is None or (state["ready"] and _digest_ok(value))
                  for value in (state["boot"], state["environment"])), "Invalid local verification fingerprint.")
     if role == "standalone":
-        _require(all(state[key] is None for key in keys - {"gpu", "role", "ready", "boot", "environment"}),
+        _require(all(state[key] is None for key in keys - {"gpu", "role", "ready", "boot", "environment", "ready_scope"}),
                  "Standalone state cannot contain a cluster binding.")
         return
     _require(_cluster_id(state["cluster"]) == state["cluster"], "Invalid cluster UUID.")
@@ -151,6 +153,8 @@ def _read_record():
     pending = record.pop("_accepting", None)
     record.setdefault("boot", None)
     record.setdefault("environment", None)
+    # Before scope was recorded, only the full factory wizard could mark ready.
+    record.setdefault("ready_scope", "full" if record.get("ready") else None)
     _validate(record)
     if pending is not None:
         _require(isinstance(pending, dict) and (pending.keys() - {"first_login"}) in
@@ -200,6 +204,9 @@ def _project(state, proof, receipt, boot=None, environment=None, first_login=Non
     if first_login is not None:
         updated["peer"] = first_login
     if boot is not None:
+        if (boot, environment) != (state["boot"], state["environment"]):
+            # Pair verification on a new boot/runtime establishes cluster evidence.
+            updated["ready_scope"] = "cluster-only"
         updated.update(boot=boot, environment=environment)
     if state != updated:
         _store(_directory() / "setup.json", updated)
@@ -355,10 +362,10 @@ def propose_intent(previous, gpu, role, cluster=None, name=None, peer=None, port
         _validate(previous)
         _require(previous["gpu"] == gpu and previous["role"] in ("standalone", role),
                  "Stored GPU or role conflicts with setup.")
-    state = dict(previous or {"gpu": gpu, "ready": False, "boot": None, "environment": None,
+    state = dict(previous or {"gpu": gpu, "ready": False, "ready_scope": None, "boot": None, "environment": None,
                               "partner": None, "proof": None})
     if previous is not None and previous["role"] != role:
-        state.update(ready=False, boot=None, environment=None)
+        state.update(ready=False, ready_scope=None, boot=None, environment=None)
     state["role"] = role
     fields = {"cluster": cluster, "name": name, "peer": peer, "port": port, "expected_first": expected_first}
     for key, value in fields.items():
@@ -385,12 +392,12 @@ def save_intent(gpu, role, cluster=None, name=None, peer=None, port=None, expect
         return state
 
 
-def _readiness(gpu, cluster, ready, boot=None, environment=None):
+def _readiness(gpu, cluster, ready, boot=None, environment=None, scope=None):
     with _locked():
         state, pending = _read_record()
         _require(state is not None and state["gpu"] == gpu and state["cluster"] ==
                  (_cluster_id(cluster) if cluster is not None else None), "Local GPU identity or cluster changed.")
-        update = dict(state, ready=ready)
+        update = dict(state, ready=ready, ready_scope=scope)
         if not ready or boot is not None or environment is not None:
             update.update(boot=boot, environment=environment)
         _validate(update)
@@ -405,5 +412,5 @@ def begin_apply(gpu, cluster):
     return _readiness(gpu, cluster, False)
 
 
-def mark_ready(gpu, cluster, boot=None, environment=None):
-    return _readiness(gpu, cluster, True, boot, environment)
+def mark_ready(gpu, cluster, boot=None, environment=None, scope="full"):
+    return _readiness(gpu, cluster, True, boot, environment, scope)

@@ -105,12 +105,16 @@ class SetupTests(unittest.TestCase):
             return "no-change", self.runtime_fingerprints[endpoint]
         return "changes", None
 
-    def apply_provider(self, role):
-        self.events.append(("provider", role))
-        self.provider_roles.add((self.local, role))
+    def apply_provider(self, role, *, cluster_only=False):
+        self.events.append(("cluster-provider" if cluster_only else "provider", role))
+        if not cluster_only:
+            self.provider_roles.add((self.local, role))
         return 0
 
-    def provider_plan(self, role):
+    def provider_plan(self, role, *, cluster_only=False):
+        if cluster_only:
+            self.events.append(("plan-cluster-provider", role))
+            return "no-change"
         self.events.append(("plan-provider", role))
         return "no-change" if (self.local, role) in self.provider_roles else "changes"
 
@@ -284,6 +288,48 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(event[1], LOCAL)
             if event[0] == "qualify":
                 self.assertEqual(event[1], (LOCAL,))
+
+    def test_cluster_only_extends_standalone_joins_through_fleet_and_returns_to_full(self):
+        self.ready_runtimes.update((FIRST, JOIN))
+        code, output = self.run_cli("setup", "--cluster-only", "--apply", "--role", "standalone")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.state(FIRST)["ready_scope"], "cluster-only")
+        code, output = self.run_cli("setup", "--cluster-only", "--apply", "--role", "first", "--cluster", "staging")
+        self.assertEqual(code, 0, output)
+        first = self.state(FIRST)
+        handoff = f"{first['cluster']}/{first['gpu']}/{first['port']}"
+        self.local = JOIN
+        self.denied.add(FIRST)
+        code, output = self.run_cli("setup", "--cluster-only", "--apply", "--role", "join",
+                                    "--peer", FIRST, "--cluster", handoff)
+        self.assertEqual(code, 1, output)
+        self.assertIn("cluster join --plan", output)
+        self.assertEqual(self.state(JOIN)["ready_scope"], "cluster-only")
+        self.denied.remove(FIRST)
+        code, output = self.assisted("apply")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.state(FIRST)["proof"], self.state(JOIN)["proof"])
+        self.assertFalse(any(e[0] == "provider" for e in self.events))
+
+        self.local = FIRST
+        # Even already-converged full providers still need completion recorded.
+        self.provider_roles.add((FIRST, "first"))
+        code, output = self.run_cli("setup", "--plan")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Previously verified setup scope: cluster-only", output)
+        self.assertIn("Local setup plan: changes", output)
+        self.assertEqual(self.state(FIRST)["ready_scope"], "cluster-only")
+        code, output = self.run_cli("setup", "--apply")
+        self.assertEqual(code, 0, output)
+        self.assertIn(("provider", "first"), self.events)
+        self.assertEqual(self.state(FIRST)["ready_scope"], "full")
+        self.assertEqual(self.state(FIRST)["cluster"], first["cluster"])
+        code, output = self.run_cli("setup", "--cluster-only", "--apply")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.state(FIRST)["ready_scope"], "full")
+        code, output = self.run_cli("setup", "--plan")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Local setup plan: no-change", output)
 
     def test_failed_local_gpu_check_does_not_mark_the_first_ready(self):
         self.fail_gpu = True

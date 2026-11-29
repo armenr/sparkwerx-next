@@ -235,6 +235,22 @@ class SetupStateTests(unittest.TestCase):
             self.accept()
         self.assertTrue(state.mark_ready(GPU, CLUSTER, GPU, PARTNER)["ready"])
 
+    def test_existing_full_receipts_load_without_writes_and_scope_clears_on_failure(self):
+        self.prepare()
+        path = self.xdg / "sparkwerx/setup.json"
+        raw = json.loads(path.read_text())
+        del raw["ready_scope"]
+        path.write_text(json.dumps(raw))
+        self.assertEqual(state.read()["ready_scope"], "full")
+        self.assertEqual(json.loads(path.read_text()), raw)
+        state.begin_apply(GPU, CLUSTER)
+        self.assertIsNone(state.read()["ready_scope"])
+        ready = state.mark_ready(GPU, CLUSTER, GPU, OTHER, scope="cluster-only")
+        self.assertEqual(ready["ready_scope"], "cluster-only")
+        with self.assertRaisesRegex(ValueError, "scope"):
+            state.mark_ready(GPU, CLUSTER, GPU, OTHER, scope="other")
+        self.assertEqual(state.read(), ready)
+
     def test_long_running_apply_lock_refuses_concurrent_runs_and_checks_mode(self):
         with state.local_apply_lock():
             with self.assertRaisesRegex(RuntimeError, "Retry"), state.local_apply_lock():
@@ -252,6 +268,7 @@ class SetupStateTests(unittest.TestCase):
         state.mark_ready(GPU, CLUSTER, boot=GPU, environment=PARTNER)
         accepted = self.accept(boot=OTHER, environment=GPU)
         self.assertEqual((accepted["boot"], accepted["environment"]), (OTHER, GPU))
+        self.assertEqual(accepted["ready_scope"], "cluster-only")
         self.assertEqual(state.read(), accepted)
         with self.assertRaisesRegex(ValueError, "both"):
             self.accept(boot=GPU)
