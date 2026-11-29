@@ -14,7 +14,6 @@ from urllib.request import Request, urlopen
 RELEASES = Path(__file__).with_name("releases.json")
 GITHUB = {
     "devbox": ("jetify-com/devbox", "", "devbox_{version}_linux_arm64.tar.gz"),
-    "codex": ("openai/codex", "rust-v", "codex-package-aarch64-unknown-linux-musl.tar.gz"),
     "zed": ("zed-industries/zed", "v", "zed-linux-aarch64.tar.gz"),
 }
 LM_CHANNEL = "https://lmstudio.ai/download/latest/linux/arm64"

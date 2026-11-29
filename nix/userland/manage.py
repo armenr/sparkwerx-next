@@ -1,4 +1,4 @@
-"""Operate a trusted private Home Manager flake on the current Linux account."""
+"""Operate the SparkWerx user baseline or a private Home Manager declaration."""
 
 import argparse
 import contextlib
@@ -70,6 +70,7 @@ def leaves(generation):
 class Account:
     def __init__(self):
         account = pwd.getpwuid(os.getuid())
+        self.username = account.pw_name
         self.home = Path(account.pw_dir)
         if Path.home() != self.home:
             raise ValueError("Run as the target account with its normal HOME.")
@@ -80,11 +81,43 @@ class Account:
         self.current = state / "home-manager/gcroots/current-home"
         xdg_profiles = state / "nix/profiles"
         old_profiles = Path(os.environ.get("NIX_STATE_DIR", "/nix/var/nix")) / "profiles/per-user" / account.pw_name
+        self.other_selectors = [old_profiles / "home-manager", xdg_profiles / "home-manager",
+                                state / "home-manager/profiles/home-manager",
+                                Path(os.environ.get("NIX_STATE_DIR", "/nix/var/nix")) /
+                                "gcroots/per-user" / account.pw_name / "current-home"]
         self.profiles = xdg_profiles if xdg_profiles.is_dir() or not old_profiles.is_dir() else old_profiles
         self.selector = self.profiles / "home-manager"
         self.default = self.profiles / "profile"
         self.pending = self.state / "pending.json"
         self.retained = self.state / "last.json"
+
+    def ownership(self):
+        if self.pending.exists():
+            return "pending"
+        active = link(self.current)
+        if not active:
+            if any(os.path.lexists(path) for path in self.other_selectors):
+                return "external"
+            return "unconfigured"
+        if any(path != self.selector and os.path.lexists(path) for path in self.other_selectors):
+            return "external"
+        if self.retained.exists():
+            record = json.loads(self.retained.read_text())
+            if record.get("candidate") == active and self.selector.exists() and str(self.selector.resolve()) == active:
+                # Receipts predating the shared baseline were explicit private profiles.
+                return "baseline" if record.get("selection") == "baseline" else "private"
+        return "external"
+
+    def require_baseline_scope(self):
+        ownership = self.ownership()
+        if ownership == "pending":
+            raise ValueError("An interrupted user activation is recorded. Run userland rollback.")
+        if ownership in ("private", "external"):
+            raise ValueError(
+                "An existing Home Manager profile needs its private declaration. "
+                "Import the current account modules into your private configuration, then run "
+                "sparkwerx userland plan /path/to/private-flake#profile. Use that same reference with apply."
+            )
 
     @contextlib.contextmanager
     def lock(self):
@@ -164,7 +197,14 @@ class Account:
         print("Restored the previous user environment.")
 
     def arm_recovery(self, transaction):
-        if not Path("/run/systemd/system").is_dir() or not shutil.which("systemd-run"):
+        manager = False
+        if Path("/run/systemd/system").is_dir() and shutil.which("systemd-run"):
+            runtime = Path("/run/user") / str(os.getuid())
+            if not os.environ.get("XDG_RUNTIME_DIR") and runtime.is_dir() and runtime.stat().st_uid == os.getuid():
+                os.environ["XDG_RUNTIME_DIR"] = str(runtime)
+            manager = subprocess.run(["systemctl", "--user", "show-environment"],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        if not manager:
             print("User timer unavailable. An interrupted change can be restored with userland rollback.")
             return None
         recovery = self.state / "recovery.py"
@@ -234,43 +274,101 @@ def config_ref(ref):
     return f'{flake}#homeConfigurations."{name}"'
 
 
+def nix_available():
+    return shutil.which("nix") is not None or Path("/nix/var/nix/profiles/default/bin/nix").is_file()
+
+
+def prepare_nix(account):
+    # A daemon installation is usable before a new login sources nix-daemon.sh.
+    tool_dir = Path("/nix/var/nix/profiles/default/bin")
+    if (tool_dir / "nix").is_file():
+        os.environ["PATH"] = os.pathsep.join((str(tool_dir), os.environ.get("PATH", os.defpath)))
+    if not shutil.which("nix"):
+        raise ValueError("Nix is unavailable. Run sparkwerx userland bootstrap plan on this node.")
+    os.environ["USER"] = account.username
+
+
+def release_ref():
+    root = Path(__file__).resolve().parents[2]
+    packaged = root / "release-source"
+    if packaged.is_symlink():
+        source = packaged.resolve(strict=True)
+        if source.parent != Path("/nix/store"):
+            raise ValueError("The packaged SparkWerx flake source must be a Nix store output.")
+    else:
+        source = root
+    if not all((source / name).is_file() for name in ("flake.nix", "flake.lock")):
+        raise ValueError("The SparkWerx release needs its matching flake.nix and flake.lock.")
+    if (source / ".git").exists():
+        return "git+" + source.as_uri()
+    return "path:" + str(source)
+
+
+def build_generation(account, configuration, root):
+    cmd = [*NIX, "build", "--no-update-lock-file", "--out-link", str(root)]
+    if configuration is None:
+        cmd += ["--file", str(Path(__file__).with_name("local-profile.nix")),
+                "--argstr", "releaseRef", release_ref(), "--argstr", "username", account.username,
+                "--argstr", "homeDirectory", str(account.home)]
+    else:
+        cmd.append(config_ref(configuration) + ".activationPackage")
+    subprocess.run(cmd, check=True)
+    return str(root.resolve(strict=True))
+
+
 def run_profile(args):
     account = Account()
     if args.action == "status":
-        print(f"Active generation: {link(account.current) or 'none'}")
-        print(f"Pending activation: {'yes' if account.pending.exists() else 'no'}")
+        facts = {"nixAvailable": nix_available(), "profile": account.ownership(),
+                 "activeGeneration": link(account.current), "pending": account.pending.exists()}
+        if args.json:
+            print(json.dumps(facts))
+        else:
+            print(f"Active generation: {facts['activeGeneration'] or 'none'}")
+            print(f"Profile: {facts['profile']}")
         return
     if args.action == "generations":
         for path in sorted(account.profiles.glob("home-manager-*-link")):
             print(path.name, path.resolve())
         return
+    prepare_nix(account)
     if args.action == "rollback":
         with account.lock():
             account.rollback()
         return
-    ref = config_ref(args.configuration)
+    if args.action != "build" and os.getuid() == 0:
+        raise ValueError("Inspect or apply a user profile as its target account.")
+    if args.configuration is None and args.action != "build":
+        account.require_baseline_scope()
     with tempfile.TemporaryDirectory() as tmp:
-        # Keep the exact built generation alive throughout inspection/activation.
-        root = Path(tmp) / "generation"
-        subprocess.run([*NIX, "build", "--no-update-lock-file", "--out-link", str(root),
-                        ref + ".activationPackage"], check=True)
-        candidate = str(root.resolve(strict=True))
+        # Hold a GC root while building, inspecting and activating the same output.
+        candidate = build_generation(account, args.configuration, Path(tmp) / "generation")
         if args.action == "build":
             print(candidate)
             return
-        if os.getuid() == 0:
-            raise ValueError("Inspect or apply a user profile as its target account.")
-        username = output(*NIX, "eval", "--no-update-lock-file", "--raw", ref + ".config.home.username")
-        home = output(*NIX, "eval", "--no-update-lock-file", "--raw", ref + ".config.home.homeDirectory")
-        if username != pwd.getpwuid(os.getuid()).pw_name or Path(home) != account.home:
-            raise ValueError("The selected configuration belongs to a different account.")
+        if args.configuration is not None:
+            ref = config_ref(args.configuration)
+            username = output(*NIX, "eval", "--no-update-lock-file", "--raw", ref + ".config.home.username")
+            home = output(*NIX, "eval", "--no-update-lock-file", "--raw", ref + ".config.home.homeDirectory")
+            if username != account.username or Path(home) != account.home:
+                raise ValueError("The selected configuration belongs to a different account.")
+        # The first Nix invocation can initialize the user's XDG profile directories.
+        account = Account()
         lock = account.lock() if args.action == "apply" else contextlib.nullcontext()
         with lock:
+            if args.configuration is None:
+                account.require_baseline_scope()
             if account.pending.exists():
                 raise ValueError("An interrupted user activation is recorded. Run userland rollback.")
             receipt = account.snapshot(candidate)
+            receipt["selection"] = "baseline" if args.configuration is None else "private"
             if candidate == receipt["previous"]:
                 account.verify(receipt)
+                if args.action == "apply" and args.configuration and account.retained.exists():
+                    last = json.loads(account.retained.read_text())
+                    if last["candidate"] == candidate and last.get("selection") == "baseline":
+                        last["selection"] = "private"
+                        write_receipt(account.retained, last)
                 print("No changes.")
                 return
             old = receipt["previous"] or "none"
@@ -298,8 +396,11 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="action", required=True)
     for command in ("plan", "build", "apply"):
         action = sub.add_parser(command)
-        action.add_argument("configuration", metavar="PRIVATE_FLAKE#PROFILE")
-    for command in ("status", "generations", "rollback"):
+        action.add_argument("configuration", nargs="?", metavar="PRIVATE_FLAKE#PROFILE",
+                            help="use an explicit private declaration; defaults to the shared factory GNOME baseline")
+    status = sub.add_parser("status", help="inspect the account without invoking Nix")
+    status.add_argument("--json", action="store_true")
+    for command in ("generations", "rollback"):
         sub.add_parser(command)
     sub.add_parser("bootstrap", help="Manage the optional Nix installation on the node")
     args = parser.parse_args(args_list)

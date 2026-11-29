@@ -31,18 +31,6 @@ in {
     '';
   };
 
-  codex = bundle "codex" lib.licenses.asl20 {
-    dontUnpack = true;
-    installPhase = ''
-      mkdir -p "$out"
-      tar xzf "$src" -C "$out"
-      test -x "$out/bin/codex-code-mode-host"
-      test -x "$out/codex-path/rg"
-      test -x "$out/codex-resources/bwrap"
-      test "$(HOME="$TMPDIR" "$out/bin/codex" --version)" = "codex-cli $version"
-    '';
-  };
-
   zed-editor = bundle "zed" lib.licenses.gpl3Only {
     sourceRoot = "zed.app";
     installPhase = ''
