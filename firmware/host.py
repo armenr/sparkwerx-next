@@ -93,13 +93,14 @@ class Host:
 
     def user_command(self, args, account, timeout, source=None):
         options = {}
-        user = pwd.getpwnam(account) if account else pwd.getpwuid(os.getuid())
+        current_uid = os.geteuid()
+        user = pwd.getpwnam(account) if account else pwd.getpwuid(current_uid)
         if user.pw_uid == 0:
             raise ValueError("management access requires a verified ordinary local account")
-        if os.getuid() == 0:
+        if current_uid == 0:
             options.update(user=user.pw_uid, group=user.pw_gid,
                            extra_groups=os.getgrouplist(user.pw_name, user.pw_gid))
-        elif os.getuid() != user.pw_uid:
+        elif current_uid != user.pw_uid:
             raise ValueError("management account differs from this session")
         return subprocess.run(args, **options, cwd=user.pw_dir, timeout=timeout, input=source,
                               stdin=subprocess.DEVNULL if source is None else None,
@@ -107,12 +108,18 @@ class Host:
                                                                   "PATH": PATH, "LANG": "C"})
 
     def remote(self, peer, account):
-        try:
-            from lib.tailscale_cli import tailscale_cli
-        except ModuleNotFoundError:
-            binary = shutil.which("tailscale", path="/opt/sparkwerx-tailscale:" + PATH)
+        trusted_path = "/opt/sparkwerx-tailscale:" + PATH
+        if os.geteuid() == 0:
+            # The report authorizes a privileged decision even though the
+            # transport itself runs as the ordinary management account.
+            binary = shutil.which("tailscale", path=trusted_path)
         else:
-            binary = tailscale_cli(system_path=PATH)
+            try:
+                from lib.tailscale_cli import tailscale_cli
+            except ModuleNotFoundError:
+                binary = shutil.which("tailscale", path=trusted_path)
+            else:
+                binary = tailscale_cli(system_path=PATH)
         if not binary:
             raise ValueError("the managed Tailscale CLI is unavailable")
         source = Path(__file__).with_name("report.py").read_text()

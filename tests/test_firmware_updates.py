@@ -2,13 +2,51 @@ import contextlib
 import copy
 import io
 import json
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from firmware import cli
-from firmware.host import verified_scope
+from firmware.host import Host, PATH, verified_scope
 from firmware.provider import ProviderError
 from firmware.updates import Updates
+
+
+class PeerReaderTests(unittest.TestCase):
+    def test_effective_root_always_drops_to_the_verified_account(self):
+        owner = SimpleNamespace(pw_uid=1001, pw_gid=1002, pw_name="reader", pw_dir="/fixture")
+        with (patch("firmware.host.os.getuid", return_value=1001),
+              patch("firmware.host.os.geteuid", return_value=0),
+              patch("firmware.host.pwd.getpwnam", return_value=owner),
+              patch("firmware.host.os.getgrouplist", return_value=[1002]),
+              patch("firmware.host.subprocess.run") as launch):
+            Host().user_command(["/usr/bin/true"], "reader", 5)
+        options = launch.call_args.kwargs
+        self.assertEqual((options["user"], options["group"], options["extra_groups"]), (1001, 1002, [1002]))
+        self.assertEqual(options["env"]["PATH"], PATH)
+
+    def test_privileged_reader_uses_only_the_managed_and_system_directories(self):
+        ambient = Mock(return_value="/untrusted/bin/tailscale")
+        locator = SimpleNamespace(tailscale_cli=ambient)
+        host = Host()
+        response = subprocess.CompletedProcess([], 0, '{"schema": 1}', "")
+        with (patch.dict(sys.modules, {"lib.tailscale_cli": locator}),
+              patch.dict(os.environ, {"PATH": "/untrusted/bin"}),
+              patch("firmware.host.os.geteuid", return_value=0),
+              patch("firmware.host.shutil.which", side_effect=["/usr/bin/tailscale", None]) as fixed,
+              patch.object(host, "user_command", return_value=response) as launch):
+            self.assertEqual(host.remote("reader@peer", "reader"), {"schema": 1})
+            with self.assertRaisesRegex(ValueError, "Tailscale CLI is unavailable"):
+                host.remote("reader@peer", "reader")
+        self.assertEqual(fixed.call_count, 2)
+        for call in fixed.call_args_list:
+            self.assertEqual(call.kwargs["path"], "/opt/sparkwerx-tailscale:" + PATH)
+        launch.assert_called_once()
+        self.assertEqual(launch.call_args.args[0][:3], ["/usr/bin/tailscale", "ssh", "reader@peer"])
+        ambient.assert_not_called()
 
 
 def report(name):
