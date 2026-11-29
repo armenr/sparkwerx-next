@@ -1,0 +1,106 @@
+"""Remember verified existing-fabric adoption on the operator's workstation."""
+
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def evidence_path(nodes, port):
+    directory = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    pair = sorted(node["gpu_digest"] for node in nodes)
+    return directory / "sparkwerx" / "fabric" / (_digest([pair, port]) + ".json")
+
+
+def fingerprint(nodes, endpoints, port):
+    directory = Path(__file__).resolve().parent
+    implementation = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                      for p in sorted(directory.glob("qualify*.py"))}
+    observations = []
+    for node, paths in zip(nodes, endpoints):
+        observations.append({
+            "gpu": node["gpu_digest"], "boot": node["boot_digest"],
+            "kernel": node["kernel"], "dgx": node["dgx_release"],
+            "environment": node.get("release_fingerprint"),
+            "paths": [[row.get(k) for k in ("pci_bdf", "name", "roce", "mtu", "ipv4", "speed_mbps")]
+                      for row in paths],
+        })
+    observations.sort(key=lambda observation: observation["gpu"])
+    return _digest([implementation, port, observations])
+
+
+def prior_evidence(nodes, endpoints, port):
+    try:
+        record = json.loads(evidence_path(nodes, port).read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(record, dict) or record.get("fingerprint") != fingerprint(nodes, endpoints, port):
+        return False
+    ranks = record.get("ranks")
+    if not valid_gid_evidence(ranks, endpoints):
+        return False
+
+    # GID assignments can change without a reboot or a change of IPv4 configuration.
+    # Match by physical GPU so the operator can reverse the two SSH destinations.
+    from .qualify import survey_gid_fingerprints
+    peers = [node["peer"] for node in nodes]
+    observed = survey_gid_fingerprints(peers, endpoints)
+    if observed is None or len(observed) != len(nodes):
+        return False
+    current = {node["gpu_digest"]: digest for node, digest in zip(nodes, observed)}
+    return all(current.get(rank["gpu"]) == rank["gid_fingerprint"] for rank in ranks)
+
+
+def valid_gid_evidence(ranks, endpoints):
+    if not isinstance(ranks, list) or len(ranks) != 2 or not all(isinstance(r, dict) for r in ranks):
+        return False
+    for rank in ranks:
+        if not all(isinstance(rank.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", rank[key])
+                   for key in ("gpu", "gid_fingerprint")):
+            return False
+    if ranks[0]["gpu"] == ranks[1]["gpu"]:
+        return False
+    unnumbered = all(path.get("ipv4") == [] for paths in endpoints for path in paths)
+    versions = [r.get("roce_version") for r in ranks]
+    if any(type(v) is not int or v not in (1, 2) for v in versions) or versions[0] != versions[1]:
+        return False
+    if unnumbered:
+        return all(type(r.get("gid_index")) is int and 0 <= r["gid_index"] <= 255 for r in ranks)
+    # Numbered IPv4 uses RoCEv2 with NCCL's automatic GID index selection.
+    return (versions[0] == 2 and all("gid_index" in r and r["gid_index"] is None for r in ranks)
+            and all(path.get("ipv4") for paths in endpoints for path in paths))
+
+
+def record_qualification(nodes, endpoints, port, results):
+    if len(results) != len(nodes) or any(r["gpu"] != n["gpu_digest"] for r, n in zip(results, nodes)):
+        raise ValueError("GPU identity changed between fabric inspection and qualification")
+    if not valid_gid_evidence(results, endpoints):
+        raise ValueError("incomplete or inconsistent RoCE protocol evidence")
+    record = {
+        "profile": "existing-fabric", "qualified_at": datetime.now(timezone.utc).isoformat(),
+        "fingerprint": fingerprint(nodes, endpoints, port),
+        "ranks": [{k: r[k] for k in ("rank", "gpu", "gid_fingerprint", "verified_elements", "bytes",
+                                     "iterations", "transport", "roce_tx_rx_bytes", "nccl_version",
+                                     "seconds", "roce_version", "gid_index")} for r in results],
+    }
+    dest = evidence_path(nodes, port)
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    filename = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=dest.parent, delete=False) as writer:
+            filename = writer.name
+            json.dump(record, writer)
+            writer.flush()
+            os.fsync(writer.fileno())
+        os.replace(filename, dest)
+        filename = None
+    finally:
+        if filename:
+            os.unlink(filename)

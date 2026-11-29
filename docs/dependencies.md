@@ -15,6 +15,14 @@ Qualify changes to shared node tools through the standalone path. When a change 
 
 **Example checked November 29, 2026.** Tailscale's stable Linux ARM64 feed and its GitHub release both reported 1.104.7. The Tailscale recipe at Nixpkgs revision `2ced669` specified 1.104.5. For a Nix-managed build that makes 1.104.7 the candidate. The fleet's recorded installed versions remain separate evidence. [Stable feed](https://pkgs.tailscale.com/stable/?mode=json) · [Upstream release](https://github.com/tailscale/tailscale/releases/tag/v1.104.7) · [Exact Nixpkgs recipe](https://github.com/NixOS/nixpkgs/blob/2ced669bc364aaadc953d5891c0d3edb6f521a00/pkgs/by-name/ta/tailscale/package.nix#L29-L42)
 
+## GB10 NCCL selection
+
+The workstation flake packages the CLI and its Python interpreter. Its input lock pins the Nixpkgs tree used to build the operator and the native ARM64 NCCL package. The same release manifest drives the node-local venv transaction on factory DGX OS. That transaction deliberately compiles with the installed vendor toolkit, so record the toolkit version and fingerprint each installed binary. A bare factory Spark can participate from its existing Tailscale login.
+
+On a supported workstation, `nix flake check` runs the packaged operator suite. On an ARM64 Linux builder, `nix build .#checks.aarch64-linux.nccl` builds the sandboxed NCCL derivation and checks the library's architecture, embedded GPU target, SONAME and version. This output uses its Nix runtime closure. The factory-compatible venv path has separate hardware acceptance. [Flake outputs](../flake.nix) · [Package override](../nix/nccl.nix)
+
+On November 29, 2026, NVIDIA's latest stable source release was `v2.32.7-1` at `351f33fd087e0c4d0cfb99f1c61dc13da7996c28`. The CUDA 13 PyPI wheel, NVIDIA's Ubuntu 24.04 SBSA index and the Nixpkgs CUDA 13 recipe at `113c616` supplied 2.32.6. SparkWerx builds the pinned 2.32.7 source for `sm_121` against the factory CUDA toolkit, verifies the source SHA-256 before compiling, and installs the library into its own unprivileged venv. The flake and the streamed node installer read the same [release manifest](../nix/release.json). [NVIDIA release](https://github.com/NVIDIA/nccl/releases/tag/v2.32.7-1) · [Exact Nixpkgs recipe](https://github.com/NixOS/nixpkgs/blob/113c61690ba6e41a3ad5d24e97c0e34f87667543/pkgs/development/cuda-modules/packages/nccl.nix)
+
 ## Carrying and retiring patches
 
 Keep an ordered list alongside the owning package, versioned with its Nix expression. For each patch record its purpose, affected versions or revisions, provenance (local change or upstream commit/PR), regression check, and removal condition. Use a checked-in diff or an upstream patch pinned by immutable revision and content hash. Use one logical fix per patch and preserve prerequisite patches from the packaging recipe.

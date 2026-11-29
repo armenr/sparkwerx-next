@@ -12,9 +12,13 @@ Keep node identities, credentials, private addresses and raw inventories out of 
 
 ## Work spine
 
-This public repository owns its deliveries. Start at the [selected delivery in the README](README.md#current-work). Check the issue, relevant PRs and the actual checkout before selecting further work. The owner's pause applies until commissioning is explicitly resumed.
+This public repository owns its deliveries. Start at the [selected delivery in the README](README.md#current-work). Check the issue, relevant PRs and the actual checkout before selecting further work. On resume, read the selected issue and current owner instructions. A physical factory recovery requires separate owner approval after the existing pair passes.
 
 - [Issue #1](https://github.com/armenr/sparkwerx-next/issues/1) owns the commissioning outcome and acceptance. The personal [Project 6](https://github.com/users/armenr/projects/6) owns workflow state. The board uses Todo, In Progress and Done. Contributors without board access can recover the selected delivery and next action from the README and public issue.
 - Supporting PR bodies include one standalone declaration such as `Work-IDs: #1`. Reviewers verify each reference identifies an issue in this repository. Close the delivery only after its acceptance evidence is recorded.
 - Use versioned docs for decisions and sanitized evidence. Keep access details and raw hardware inventories private. Verify local Markdown links and run `python3 -B -m unittest discover -s tests` for preview changes.
 - The project adopts `elev8-work-spine/1` from `skills/manage-work-spine/references/method.md` at the exact SKILLS revision pinned by the Git submodule. The method is usable from the instructions here even when the optional private skill bundle is unavailable.
+
+At delivery boundaries or when new evidence changes the next action, use `reflect-workstream` to revisit sequencing and `review-responsibilities` to trace the affected behavior from its public entry through its effects. Record the decision and the evidence that changed it.
+
+Install SparkWerx-managed dependencies in Nix profiles or dedicated user-owned venvs. Preserve the vendor OS, driver, CUDA installation and system Python. Preview any separately requested persistent fabric settings before applying them.

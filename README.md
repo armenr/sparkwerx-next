@@ -1,14 +1,22 @@
 # SparkWerx
 
-SparkWerx currently provides a read-only preview for one NVIDIA DGX Spark or a pair. You can inspect both machines before connecting the cable. Start with the [onboarding guide](docs/cluster-onboarding.md).
+SparkWerx commissions one NVIDIA DGX Spark or a directly connected pair over Tailscale SSH. From the management workstation, use `onboard --plan` to inspect, `onboard --apply` to install the pinned NCCL runtime in each user's venv, and `qualify` to run a GPU check. [Onboarding guide](docs/cluster-onboarding.md)
 
-The planned provisioning workflow uses the same per-node setup for every Spark. A standalone owner can finish with local GPU and reboot checks. Adding a second Spark extends that installation with a direct link and a distributed GPU check. Either member can later be recovered using the same release. The [deployment lifecycle](docs/delivery-proposal.md#deployment-lifecycle) defines what each transition must preserve.
+From a checkout on your workstation, run the operator with Nix and your existing Tailscale login. Supply one destination for a standalone Spark or both destinations for a pair.
+
+```sh
+nix run . -- onboard --plan alice@spark-a bob@spark-b
+nix run . -- onboard --apply alice@spark-a bob@spark-b
+nix run . -- onboard --plan alice@spark-a bob@spark-b
+```
+
+A standalone Spark uses its factory CUDA and cuBLAS installation for the local GPU check. Adding a sibling reuses the same per-node setup and adds a two-rank NCCL all-reduce over the existing ConnectX-7 link. Persistent IPv4 configuration is a separate opt-in. [Deployment lifecycle](docs/delivery-proposal.md#deployment-lifecycle)
 
 ## Current work
 
-The selected delivery is [issue #1](https://github.com/armenr/sparkwerx-next/issues/1). The read-only preview has run on one Spark and on a pair. A single cable in port 0 negotiated 200 Gb/s. Interface-bound IPv6 pings succeeded in both directions on both PCI paths. Distributed GPU throughput and cold recovery remain unverified.
+Both GB10s passed the standalone check and an eight-iteration NCCL 2.32.7 all-reduce over one cable. Both ranks verified 1,048,576 values, and both ConnectX-7 paths carried traffic. The onboarding plan found zero changes when rerun in reverse node order. [Physical commissioning evidence](docs/qualification.md)
 
-Commissioning is paused by the owner. On resume, compare live and persistent settings to produce a per-endpoint change plan. The [first work package](docs/delivery-proposal.md#first-work-package) defines the evidence needed for that step. A physical factory reset requires separate owner approval after the existing pair passes.
+The pilot also passed an ordinary reboot, a fresh standalone GPU test and a second distributed run driven by the locked flake. The remaining physical milestone is factory recovery and rejoining the surviving sibling from the same release. Recovery requires the owner's explicit authorization for the selected machine. [Selected delivery, issue #1](https://github.com/armenr/sparkwerx-next/issues/1) · [Recovery guide](docs/factory-recovery.md)
 
 Use the public [legacy repository](https://github.com/armenr/sparkwerx) for historical evidence. Its [graphics branch](https://github.com/armenr/sparkwerx/pull/7) and [separate workstation trial](https://github.com/armenr/sparkwerx/pull/8) have evidence beyond its default branch. The workstation trial used a different machine. Neither draft defines the desired state of these two nodes.
 
@@ -31,20 +39,21 @@ After cluster commissioning and the pilot recovery rehearsal, a repeatable stock
 1. **Inspect the current pair from the Mac.** Use one onboarding command with the two Tailscale logins. Capture the uncabled baseline, explain any missing prerequisites, and guide the operator to the matching ports. The preview must work with no Nix on either Spark.
 2. **Commission the direct link before either wipe.** Detect the interfaces, preview and apply the smallest compatible network changes for each host, keep Tailscale access, and resume after a disconnect. Use the existing accounts. NVIDIA's manual helper assumes a common Unix username and also changes SSH and Docker group membership. Reconcile these differences explicitly before adopting a helper. [NVIDIA setup prerequisites and effects](https://build.nvidia.com/spark/connect-multiple-sparks/advance)
 3. **Accept automated clustering.** Starting from the public workflow, demonstrate a correct two-rank NCCL all-reduce with one GPU per node. Record transport diagnostics and traffic on the intended ConnectX-7 interfaces. Re-run onboarding and verify it proposes no configuration changes. Save the source revision, per-node software versions, and sanitized evidence.
-4. **Rehearse recovery immediately afterward.** Once the candidate can also handle a clean pilot, retain the selected evidence and obtain authorization for the physical wipe. Use the [factory recovery runbook](docs/factory-recovery.md) on the pilot. From first boot, regain management access, use the same release to rejoin the existing the sibling, and repeat the collective and no-change check. Exercise install, interrupted retries and rollback in disposable ARM64 Linux before the corresponding host action.
+4. **Rehearse recovery immediately afterward.** Retain the pre-wipe evidence and obtain authorization for the physical wipe. From first boot, regain management access, use the same release to rejoin the surviving sibling, and repeat the collective and no-change check. Exercise install, interrupted retries and rollback in disposable ARM64 Linux before the corresponding host action. [Factory recovery runbook](docs/factory-recovery.md)
 5. **Qualify workloads and optimize.** Run one useful workload and measure the difference between one and two nodes. Use the results to select performance experiments. Nix release freshness and patch retirement apply throughout whenever SparkWerx takes ownership of a dependency.
 
 ## Onboarding for one or two nodes
 
-The canonical command is `./sparkwerx onboard --plan` followed by one or two `USER@PEER` destinations. A standalone plan needs one working login and one Spark. The two-node plan also inspects the proposed direct link. The node inventory is independent of the connection layout so future topologies can reuse the per-node checks. Three or more nodes are outside the current CLI contract.
+Use one or two `USER@PEER` destinations with each command. The plan checks the requested Unix logins, hardware and pinned user environments. With two destinations it also identifies the two PCI paths behind the selected QSFP socket. Port 0, nearest the ordinary Ethernet jack, is the default at both ends.
 
-The finished wizard should discover candidate peers, request host/account selections once, retain that mapping locally, and resume from observed state. A standalone installation ends with the local GPU check. Adding a second Spark should reuse the first node's accepted setup. The following pair-specific steps add the cable and distributed verification.
+| Task | Commands and pass criteria |
+| --- | --- |
+| Commission one Spark | Run `onboard --plan`, `onboard --apply`, then `qualify` for that node. After an operator reboot, reconnect and repeat the local GPU check and plan. Expect verified cuBLAS results and `Configuration plan: no-change`. |
+| Commission the pair | Cable the same socket at both ends. Run the pair plan, then pair apply. Apply checks both user environments and runs the collective on the existing fabric. After success, rerun the plan for the combined no-change result and a current qualification receipt. |
+| Recheck an existing link | Run `qualify` with both destinations for a fresh GPU job. Use the output to record the software versions, negotiated rate, message size, elapsed time, channel evidence and interface counter deltas. |
+| Manage persistent IPv4 | Select `--managed-ipv4` explicitly, inspect the per-endpoint diff, then apply the requested configuration. Qualify the pair separately on that profile. |
 
-1. Select two Tailscale peers and their Unix accounts. Verify distinct machines, actual SSH access, ordinary LAN reachability as required by the NVIDIA playbook, compatible factory releases and a usable GPU on each node. Capture the initial NIC inventory. Report precisely which prerequisite is missing.
-2. Show the exact wiring checkpoint. With both machines ready and the supported cable identified, connect **port 0 to port 0**, the QSFP port nearest the ordinary Ethernet jack on each Spark. NVIDIA also supports port 1 to port 1. Wait for hardware discovery and verify the negotiated link on both ends.
-3. Map the detected interfaces to the physical connection. Check for subnet and route conflicts, preview exactly which interfaces, addresses, MTU and persistent settings will change, and detect an existing NVIDIA Sync or manual setup. Preserve a working configuration when it already matches. Recovery must work over the management network.
-4. Verify direct interface reachability and RDMA devices. Run a two-rank NCCL all-reduce on the two GPUs, confirm result correctness, and verify the selected fabric using NCCL transport diagnostics and NIC traffic counters. Save message sizes, topology, negotiated rate, measured bandwidth and software revisions. A Tailscale ping alone cannot qualify the data path.
-5. Prove resume after a disconnect and a no-op rerun. Give the operator a short report identifying the nodes, stage, evidence, remaining action and recovery route.
+The [operator guide](docs/cluster-onboarding.md) gives the commands, cable checkpoint and checks before and after reboot.
 
 Use NVIDIA's [Spark cabling guide](https://build.nvidia.com/spark/connect-multiple-sparks/cable-devices), [manual network setup](https://build.nvidia.com/spark/connect-multiple-sparks/advance), [NCCL playbook](https://build.nvidia.com/spark/nccl), [release notes](https://docs.nvidia.com/dgx/dgx-spark/release-notes.html) and [system recovery guide](https://docs.nvidia.com/dgx/dgx-spark/system-recovery.html).
 

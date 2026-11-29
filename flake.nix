@@ -1,0 +1,60 @@
+{
+  description = "SparkWerx workstation operator and GB10 collective runtime";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+
+  outputs = { nixpkgs, ... }:
+    let
+      inherit (nixpkgs) lib;
+      release = builtins.fromJSON (builtins.readFile ./nix/release.json);
+      eachSystem = lib.genAttrs [
+        "aarch64-darwin"
+        "aarch64-linux"
+        "x86_64-linux"
+      ];
+      operatorFor = system: nixpkgs.legacyPackages.${system}.callPackage ./nix/operator.nix { };
+      capability = lib.concatStringsSep "." (builtins.match "sm_([1-9][0-9]*)([0-9])" release.nccl.cudaArch);
+      # Evaluate the NVIDIA license and architecture settings only for the GB10 runtime.
+      gpuPackages = import nixpkgs {
+        system = "aarch64-linux";
+        config = {
+          allowUnfree = true;
+          cudaCapabilities = [ capability ];
+          cudaForwardCompat = false;
+        };
+      };
+      nccl = gpuPackages.callPackage ./nix/nccl.nix { inherit release; };
+    in
+    assert release.schemaVersion == 1;
+    {
+      packages = eachSystem (system: rec {
+        sparkwerx = operatorFor system;
+        default = sparkwerx;
+      } // lib.optionalAttrs (system == "aarch64-linux") { inherit nccl; });
+
+      apps = eachSystem (system: rec {
+        sparkwerx = {
+          type = "app";
+          program = "${operatorFor system}/bin/sparkwerx";
+          meta.description = "Inspect, commission and qualify DGX Sparks";
+        };
+        default = sparkwerx;
+      });
+
+      checks = eachSystem (system:
+        let pkgs = nixpkgs.legacyPackages.${system}; in
+        {
+          operator = pkgs.runCommand "sparkwerx-operator-check" { } ''
+            cp -R ${operatorFor system}/share/sparkwerx app
+            cd app
+            chmod u+w .
+            cp -R ${./tests} tests
+            ${operatorFor system}/bin/sparkwerx onboard --help > /dev/null
+            ${pkgs.python3}/bin/python3 -B -m unittest discover -s tests
+            touch "$out"
+          '';
+        } // lib.optionalAttrs (system == "aarch64-linux") {
+          nccl = gpuPackages.callPackage ./nix/check-nccl.nix { inherit nccl release; };
+        });
+    };
+}
