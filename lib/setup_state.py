@@ -153,12 +153,13 @@ def _read_record():
     record.setdefault("environment", None)
     _validate(record)
     if pending is not None:
-        _require(isinstance(pending, dict) and pending.keys() in ({"proof", "receipt"},
-                                                                   {"proof", "receipt", "boot", "environment"}),
+        _require(isinstance(pending, dict) and (pending.keys() - {"first_login"}) in
+                 ({"proof", "receipt"}, {"proof", "receipt", "boot", "environment"}),
                  "Invalid pending pair binding.")
         _check_baseline(pending.get("boot"), pending.get("environment"))
         _require(record["partner"] and record["proof"] is None, "Invalid pending pair binding.")
         _check_receipt(record["gpu"], record["partner"], pending["proof"], pending["receipt"])
+        _check_first_login(record, record["partner"], pending.get("first_login"))
     return record, pending
 
 
@@ -182,11 +183,22 @@ def _check_baseline(boot, environment):
              "Pair acceptance needs both the verified boot and runtime fingerprints.")
 
 
-def _project(state, proof, receipt, boot=None, environment=None):
+def _check_first_login(state, partner, first_login):
+    if first_login is None:
+        return
+    _require(state["role"] == "join" and _login_ok(first_login), "Invalid first-node login for this role.")
+    if first_login != state["peer"]:
+        _require(partner in (state["partner"], state["expected_first"]),
+                 "A changed first-node login requires a previously pinned physical partner.")
+
+
+def _project(state, proof, receipt, boot=None, environment=None, first_login=None):
     path = evidence_path([{"gpu_digest": gpu} for gpu in (state["gpu"], state["partner"])], state["port"])
     if _load(path) != receipt:
         _store(path, receipt)
     updated = dict(state, proof=proof)
+    if first_login is not None:
+        updated["peer"] = first_login
     if boot is not None:
         updated.update(boot=boot, environment=environment)
     if state != updated:
@@ -194,7 +206,8 @@ def _project(state, proof, receipt, boot=None, environment=None):
         state.update(updated)
 
 
-def accept_pair(gpu, cluster, partner, port, proof, receipt, *, role=None, boot=None, environment=None, **options):
+def accept_pair(gpu, cluster, partner, port, proof, receipt, *, role=None, boot=None, environment=None,
+                first_login=None, **options):
     """Reserve a specific partner before publishing its receipt. Retry safely after either write."""
     _check_receipt(gpu, partner, proof, receipt)
     _check_baseline(boot, environment)
@@ -208,9 +221,10 @@ def accept_pair(gpu, cluster, partner, port, proof, receipt, *, role=None, boot=
                  and state["cluster"] == cluster and state["port"] == port, "Cluster role, UUID or socket changed.")
         _require(state["partner"] in (None, partner) and state["expected_first"] in (None, partner),
                  "A different physical partner is bound to this role.")
+        _check_first_login(state, partner, first_login)
         if pending:
             _project(state, **pending)
-        if state["proof"] != proof:
+        if state["proof"] != proof or (first_login is not None and first_login != state["peer"]):
             if "expected_proof" in options:
                 _require(options["expected_proof"] == state["proof"] or
                          (pending and options["expected_proof"] is None), "The pair proof changed. Reinspect both nodes.")
@@ -218,8 +232,10 @@ def accept_pair(gpu, cluster, partner, port, proof, receipt, *, role=None, boot=
             reservation = {"proof": proof, "receipt": receipt}
             if boot is not None:
                 reservation.update(boot=boot, environment=environment)
+            if first_login is not None:
+                reservation["first_login"] = first_login
             _store(_directory() / "setup.json", dict(state, _accepting=reservation))
-        _project(state, proof, receipt, boot, environment)
+        _project(state, proof, receipt, boot, environment, first_login)
         return state
 
 
@@ -265,7 +281,8 @@ def _worker(operation, fields):
     functions = (inspect_spark.private_digest, inspect_spark.gpu_identity, fabric_profile._digest,
                  fabric_profile.evidence_path, _require, _digest_ok, receipt_digest, _cluster_id,
                  _login_ok, _validate, _directory, _fsync_dir, _mkdir, _locked, _store, _load,
-                 _read_record, read, _check_receipt, _check_baseline, _project, accept_pair, _accepted_receipt, _dispatch)
+                 _read_record, read, _check_receipt, _check_baseline, _check_first_login, _project, accept_pair,
+                 _accepted_receipt, _dispatch)
     return ("# SparkWerx setup state " + operation + "\n"
             "from contextlib import contextmanager\nfrom pathlib import Path\n"
             "import fcntl, hashlib, ipaddress, json, os, re, subprocess, tempfile, uuid\n" +

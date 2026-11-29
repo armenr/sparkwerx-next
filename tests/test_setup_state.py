@@ -101,6 +101,39 @@ class SetupStateTests(unittest.TestCase):
         self.assertEqual(state.read()["partner"], PARTNER)
         self.assertEqual(first["proof"], joined["proof"])
 
+    def test_unbound_login_swap_refused_and_recovered_first_login_published_with_proof(self):
+        original = self.prepare("join")
+        recovered = "newuser@restored-first.test.invalid"
+        with self.assertRaisesRegex(ValueError, "previously pinned"):
+            self.accept(first_login=recovered)
+        self.assertEqual(state.read(), original)
+        self.accept(first_login=PEER)
+        for partner, locator in ((PARTNER, "not a login"), (OTHER, recovered)):
+            snapshot = state.read()
+            with self.assertRaises(ValueError):
+                self.accept(partner=partner, first_login=locator)
+            self.assertEqual(state.read(), snapshot)
+        store = state._store
+        def lose_acknowledgement(path, value):
+            store(path, value)
+            if "_accepting" in value:
+                raise OSError("lost acknowledgement before proof publication")
+        with patch.object(state, "_store", lose_acknowledgement), self.assertRaises(OSError):
+            self.accept(marker="recovered", first_login=recovered)
+        self.assertEqual((state.read()["peer"], state.read()["proof"]), (PEER, None))
+        accepted = self.accept(marker="recovered")
+        self.assertEqual((accepted["peer"], accepted["partner"]), (recovered, PARTNER))
+        with patch.object(state, "_store", side_effect=AssertionError("unexpected state mutation")):
+            self.assertEqual(self.accept(marker="recovered", first_login=recovered), accepted)
+        with self.assertRaisesRegex(ValueError, "peer conflicts"):
+            state.save_intent(GPU, "join", CLUSTER, peer=PEER)
+
+    def test_first_role_rejects_a_first_login_override(self):
+        previous = self.prepare()
+        with self.assertRaisesRegex(ValueError, "Invalid first-node login"):
+            self.accept(first_login=PEER)
+        self.assertEqual(state.read(), previous)
+
     def test_refuse_unready_alternate_role_forged_receipt_and_wrong_port(self):
         state.save_intent(GPU, "first", CLUSTER)
         with self.assertRaises(ValueError):
@@ -178,7 +211,9 @@ class SetupStateTests(unittest.TestCase):
             state.mark_ready(gpu, CLUSTER)
             proof, receipt = evidence(gpu=gpu)
             final = state.request(transport.LOCAL, "accept", gpu=gpu, role="join", cluster=CLUSTER,
-                                  partner=PARTNER, port=0, proof=proof, receipt=receipt)
+                                  partner=PARTNER, port=0, proof=proof, receipt=receipt,
+                                  first_login="restored@first.test.invalid")
+            self.assertEqual(final["peer"], "restored@first.test.invalid")
             self.assertEqual(final["proof"], proof)
             self.assertEqual(final, state.request(transport.LOCAL, "read", gpu=gpu))
             params = dict(gpu=gpu, cluster=CLUSTER, partner=PARTNER, port=0)
