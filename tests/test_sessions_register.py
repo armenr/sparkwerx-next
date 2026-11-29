@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import os
 import stat
 import subprocess
@@ -303,12 +304,164 @@ class RegistrationTests(unittest.TestCase):
         with (
             patch.object(register, "Host", return_value=self.host),
             patch.object(self.host, "platform", return_value=None),
-            patch.object(register.os, "geteuid", return_value=0),
+            patch.object(register.os, "geteuid", return_value=1000),
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
             self.assertEqual(register.main(["status"]), 0)
         self.assertIn('"status": "unregistered"', output.getvalue())
         self.assertFalse(self.host.present(register.STATE))
+
+    def test_unprivileged_plan_reports_preflight_and_then_exact_registered_rerun(self):
+        def plan():
+            with (
+                patch.object(register, "Host", return_value=self.host),
+                patch.object(self.host, "platform", return_value=None),
+                patch.object(register.os, "geteuid", return_value=1000),
+                patch.object(self.host, "load_record", side_effect=PermissionError),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+            ):
+                self.assertEqual(register.main(["plan", str(self.bundle_a)]), 0)
+            return json.loads(output.getvalue())
+
+        preview = plan()
+        self.assertEqual(
+            (preview["status"], preview["action"]), ("unregistered", "register")
+        )
+        self.assertEqual(preview["candidate"], A)
+        self.assertEqual(preview["factoryEntries"], [str(FACTORY)])
+        self.assertFalse(self.host.present(register.STATE))
+        self.registration.change("register", self.bundle_a)
+        receipt = self.host.path(register.RECEIPT)
+        self.assertEqual(stat.S_IMODE(receipt.stat().st_mode), 0o644)
+        snapshot = receipt.stat().st_mtime_ns
+        rerun = plan()
+        self.assertEqual(
+            (rerun["status"], rerun["action"]), ("registered", "unchanged")
+        )
+        self.assertEqual(rerun["current"], A)
+        self.assertTrue(rerun["currentVerified"])
+        self.assertFalse(rerun["findings"])
+        self.assertEqual(receipt.stat().st_mtime_ns, snapshot)
+
+    def test_public_receipt_detects_drift_in_selection_pin_assets_and_vendor_entry(
+        self,
+    ):
+        self.registration.change("register", self.bundle_a)
+        self.host.path(register.CURRENT).unlink()
+        self.host.path(register.CURRENT).symlink_to(B)
+        self.host.path(self.host.pin_path(A)).unlink()
+        missing = register.SYSTEM_SHARE / register.DESKTOP_ASSETS[0]
+        foreign = register.SYSTEM_SHARE / register.PORTAL_SERVICES[0]
+        self.host.path(missing).unlink()
+        self.host.path(foreign).unlink()
+        self.host.write(foreign, PRIVATE)
+        self.host.path(FACTORY).unlink()
+        with patch.object(self.host, "load_record", side_effect=PermissionError):
+            report = self.registration.public_plan(self.bundle_b)
+        self.assertEqual((report["status"], report["action"]), ("drifted", "blocked"))
+        self.assertEqual(report["current"], B)
+        self.assertEqual(report["expectedCurrent"], A)
+        self.assertFalse(report["currentVerified"])
+        issues = {item["code"] for item in report["findings"]}
+        self.assertTrue(
+            {
+                "selection-drift",
+                "missing-asset",
+                "foreign-asset",
+                "missing-gc-root",
+                "missing-factory-session",
+            }
+            <= issues
+        )
+        self.assertNotIn(PRIVATE, str(report))
+
+    def test_legacy_private_registration_requires_authorized_idempotent_reconciliation(
+        self,
+    ):
+        self.registration.change("register", self.bundle_a)
+        self.host.path(register.RECEIPT).unlink()
+        with patch.object(self.host, "load_record", side_effect=PermissionError):
+            legacy = self.registration.public_plan(self.bundle_a)
+        self.assertEqual(
+            (legacy["status"], legacy["action"]), ("unverified", "reconcile")
+        )
+        self.assertEqual(legacy["current"], A)
+        self.assertFalse(legacy["currentVerified"])
+        self.assertFalse(self.host.present(register.RECEIPT))
+        missing = register.SYSTEM_SHARE / register.DESKTOP_ASSETS[0]
+        self.host.path(missing).unlink()
+        blocked = self.registration.public_plan(self.bundle_a)
+        self.assertEqual(blocked["action"], "blocked")
+        self.assertIn("missing-asset", {item["code"] for item in blocked["findings"]})
+        self.host.path(missing).symlink_to(
+            register.asset_target(register.DESKTOP_ASSETS[0])
+        )
+        self.registration.change("register", self.bundle_a)
+        self.assertTrue(self.registration.public_status()["currentVerified"])
+        self.assertEqual(sum(row[0] == "--add-root" for row in self.host.calls), 1)
+
+    def test_pending_publication_is_visible_before_any_private_transaction(self):
+        with patch.object(self.host, "write_record", side_effect=SystemExit(9)):
+            with self.assertRaises(SystemExit):
+                self.registration.change("register", self.bundle_a)
+        self.assertFalse(self.host.present(register.RECORD))
+        self.assertEqual(
+            self.registration.public_status()["status"], "recovery-required"
+        )
+        self.registration.change("rollback")
+        self.assertEqual(self.registration.public_status()["status"], "unregistered")
+        self.assert_links(False)
+
+    def test_receipt_recovery_preserves_the_latest_completed_private_registration(self):
+        self.registration.change("register", self.bundle_a)
+        write = self.host.write_receipt
+
+        def interrupted(record):
+            if record["pending"] is None and record["current"] == B:
+                raise SystemExit(9)
+            write(record)
+
+        with patch.object(self.host, "write_receipt", side_effect=interrupted):
+            with self.assertRaises(SystemExit):
+                self.registration.change("register", self.bundle_b)
+        self.assertEqual(
+            self.registration.public_status()["status"], "recovery-required"
+        )
+        self.assertEqual(self.registration.change("rollback")["current"], B)
+        self.assertTrue(self.registration.public_status()["currentVerified"])
+        self.assertEqual(self.registration.change("rollback")["current"], A)
+
+    def test_gdm_activity_distinguishes_active_inactive_missing_and_unknown(self):
+        def completed(load, active, code=0):
+            return subprocess.CompletedProcess(
+                [], code, stdout=f"LoadState={load}\nActiveState={active}\n", stderr=""
+            )
+
+        missing = completed("not-found", "inactive", 4)
+        for replies, expected, units in (
+            ([completed("loaded", "active")], "active", ["gdm.service"]),
+            (
+                [missing, completed("loaded", "inactive")],
+                "inactive",
+                ["gdm.service", "gdm3.service"],
+            ),
+            ([missing, missing], "not-found", ["gdm.service", "gdm3.service"]),
+            ([completed("error", "inactive")], "unknown", ["gdm.service"]),
+            ([PermissionError()], "unknown", ["gdm.service"]),
+        ):
+            with (
+                self.subTest(expected=expected),
+                patch.object(
+                    register.subprocess,
+                    "run",
+                    side_effect=replies,
+                ) as run,
+            ):
+                self.assertEqual(self.host.gdm_activity(), expected)
+                self.assertEqual(
+                    [call.args[0][-1] for call in run.call_args_list], units
+                )
+                self.assertIn("--system", run.call_args.args[0])
 
     def test_dispatch_checks_greeter_ownership_before_writing_any_registration(self):
         guard = greeter.GreeterError(

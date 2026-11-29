@@ -16,6 +16,7 @@ GC_ROOTS = Path("/nix/var/nix/gcroots/sparkwerx-session-registration")
 STATE = Path("/var/lib/sparkwerx-session-registration")
 CURRENT = STATE / "current"
 RECORD = STATE / "registration.json"
+RECEIPT = STATE / "status.json"
 MENU = Path("/usr/share/wayland-sessions")
 BUNDLE = re.compile(
     r"/nix/store/[0-9a-df-np-sv-z]{32}-sparkwerx-local-sessions(?:-[A-Za-z0-9.+_-]+)?"
@@ -54,6 +55,7 @@ FACTORY_ENTRIES = (
 NIX_STORE = Path("/nix/var/nix/profiles/default/bin/nix-store")
 UBUNTU_NIX_STORE = Path("/usr/bin/nix-store")
 MAX_TEXT = 256 * 1024
+UNREADABLE = object()
 
 
 class RegistrationError(ValueError):
@@ -87,6 +89,19 @@ def publication_paths():
     }
 
 
+def finding(code, path, message):
+    return {"code": code, "path": str(path), "message": message}
+
+
+def observe(findings, code, path, query):
+    try:
+        return query()
+    except (OSError, ValueError, configparser.Error, subprocess.SubprocessError) as exc:
+        detail = str(exc) if isinstance(exc, RegistrationError) else type(exc).__name__
+        findings.append(finding(code, path, detail))
+        return UNREADABLE
+
+
 def read_ini(text):
     options = configparser.ConfigParser(
         interpolation=None, delimiters=("=",), strict=True
@@ -114,7 +129,11 @@ class Host:
         return self.root / str(name).lstrip("/")
 
     def present(self, name):
-        return os.path.lexists(self.path(name))
+        try:
+            self.path(name).lstat()
+        except FileNotFoundError:
+            return False
+        return True
 
     def directory(self, name, *, sticky=False, immutable=False):
         path = self.path(name)
@@ -331,39 +350,73 @@ class Host:
             sync_directory(self.path(STATE.parent))
         self.directory(STATE)
 
-    def load_record(self):
+    def read_record(self, name, mode):
         if not self.present(STATE):
-            return new_record()
+            return None
         self.directory(STATE)
-        if not self.present(RECORD):
-            return new_record()
+        if not self.present(name):
+            return None
         require(
-            stat.S_IMODE(self.path(RECORD).lstat().st_mode) == 0o600,
-            "registration journal must have mode 0600",
+            stat.S_IMODE(self.path(name).lstat().st_mode) == mode,
+            f"unexpected permissions for {name}",
         )
-        record = json.loads(self.text(RECORD))
+        record = json.loads(self.text(name))
         validate_record(record)
         return record
 
-    def write_record(self, record, prior):
-        target = self.path(RECORD)
+    def journal_present(self):
+        if not self.present(RECORD):
+            return False
+        info = self.path(RECORD).lstat()
+        require(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == self.owner
+            and stat.S_IMODE(info.st_mode) == 0o600,
+            "private registration journal ownership or mode changed",
+        )
+        return True
+
+    def load_record(self):
+        return self.read_record(RECORD, 0o600) or new_record()
+
+    def load_receipt(self):
+        return self.read_record(RECEIPT, 0o644)
+
+    def write_state(self, name, record, prior, mode):
+        target = self.path(name)
         validate_record(record)
-        existed = self.present(RECORD)
         fd, temporary = tempfile.mkstemp(prefix=".registration-", dir=target.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump(record, stream, sort_keys=True)
                 stream.write("\n")
                 stream.flush()
+                os.fchmod(stream.fileno(), mode)
                 os.fsync(stream.fileno())
-            require(self.load_record() == prior, "registration journal changed")
-            if existed:
+            require(self.read_record(name, mode) == prior, f"{name} changed")
+            if prior is not None:
                 os.replace(temporary, target)
             else:
                 os.link(temporary, target, follow_symlinks=False)
             sync_directory(target.parent)
         finally:
             Path(temporary).unlink(missing_ok=True)
+
+    def write_record(self, record, prior):
+        previous = prior if self.present(RECORD) else None
+        require(
+            previous is not None or prior == new_record(),
+            "registration journal disappeared",
+        )
+        self.write_state(RECORD, record, previous, 0o600)
+
+    def write_receipt(self, record):
+        # The private record only uses store identities at schema version 1.
+        # Keep the public projection explicit if the journal gains private data.
+        public = {key: record[key] for key in new_record()}
+        previous = self.load_receipt()
+        if public != previous:
+            self.write_state(RECEIPT, public, previous, 0o644)
 
     def pin_path(self, bundle):
         return GC_ROOTS / Path(bundle).name
@@ -391,14 +444,69 @@ class Host:
             if self.path(directory / name).is_file()
         )
 
+    def gdm_activity(self):
+        for unit in ("gdm.service", "gdm3.service"):
+            try:
+                output = subprocess.run(
+                    [
+                        str(self.path("/usr/bin/systemctl")),
+                        "--system",
+                        "show",
+                        "--no-pager",
+                        "--property=LoadState",
+                        "--property=ActiveState",
+                        unit,
+                    ],
+                    env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"},
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return "unknown"
+            rows = [
+                line.partition("=")
+                for line in output.stdout.splitlines()
+                if "=" in line
+            ]
+            fields = {key: value for key, _, value in rows}
+            if len(rows) != len(fields) or set(fields) != {"LoadState", "ActiveState"}:
+                return "unknown"
+            if (
+                fields["LoadState"] == "not-found"
+                and fields["ActiveState"] == "inactive"
+                and output.returncode in (0, 4)
+            ):
+                continue
+            if (
+                output.returncode == 0
+                and fields["LoadState"] in ("loaded", "masked")
+                and fields["ActiveState"]
+                in (
+                    "active",
+                    "inactive",
+                    "activating",
+                    "deactivating",
+                    "failed",
+                    "reloading",
+                    "maintenance",
+                    "refreshing",
+                )
+            ):
+                return fields["ActiveState"]
+            return "unknown"
+        return "not-found"
+
     def wayland_evidence(self):
         def settings(path):
-            if not self.present(path):
-                return {
-                    "waylandEnable": "unspecified",
-                    "preferredDisplayServer": "unspecified",
-                }
             try:
+                if not self.present(path):
+                    return {
+                        "waylandEnable": "unspecified",
+                        "preferredDisplayServer": "unspecified",
+                    }
                 values = read_ini(self.text(path))
                 wayland = values.get("daemon", "WaylandEnable", fallback="unspecified")
                 server = values.get(
@@ -448,6 +556,7 @@ class Host:
             if observed
         ]
         return {
+            "activeState": self.gdm_activity(),
             "customConfig": static,
             "gdmRuntimeConfig": runtime,
             "gdm3RuntimeConfig": alternate,
@@ -511,31 +620,57 @@ class Registration:
     def __init__(self, host):
         self.host = host
 
-    def inspect(self, record):
+    def observe_surface(self, record, findings):
         h = self.host
         for directory in ASSET_DIRECTORIES:
-            h.directory(SYSTEM_SHARE / directory)
-        current = h.link(CURRENT)
+            name = SYSTEM_SHARE / directory
+            observe(findings, "required-directory", name, lambda: h.directory(name))
+        current = observe(
+            findings, "foreign-selection", CURRENT, lambda: h.link(CURRENT)
+        )
         targets = {record["current"]}
         pending = record["pending"]
         if pending is not None:
             targets.add(pending["target"])
-        require(current in targets, f"foreign link at {CURRENT}")
+        if current is not UNREADABLE and current not in targets:
+            findings.append(
+                finding("selection-drift", CURRENT, f"foreign link at {CURRENT}")
+            )
         for asset in ASSETS:
             host_name = SYSTEM_SHARE / asset
-            found = h.link(host_name)
+            found = observe(
+                findings, "foreign-asset", host_name, lambda: h.link(host_name)
+            )
             target = asset_target(asset)
-            possible = (
-                {None, target} if pending is not None else {target if current else None}
-            )
-            require(
-                found in possible, f"foreign or missing session asset at {host_name}"
-            )
+            if pending is not None:
+                possible = {None, target}
+            else:
+                possible = {target if record["current"] else None}
+            if found is not UNREADABLE and found not in possible:
+                code = "missing-asset" if found is None else "foreign-asset"
+                findings.append(
+                    finding(
+                        code,
+                        host_name,
+                        f"foreign or missing session asset at {host_name}",
+                    )
+                )
         for asset in PORTAL_ASSETS:
             alternative = Path("/usr/local/share") / asset
-            require(
-                not h.present(alternative), f"conflicting portal asset at {alternative}"
+            exists = observe(
+                findings,
+                "asset-unreadable",
+                alternative,
+                lambda: h.present(alternative),
             )
+            if exists is True:
+                findings.append(
+                    finding(
+                        "foreign-portal-asset",
+                        alternative,
+                        f"conflicting portal asset at {alternative}",
+                    )
+                )
         for session in ENTRIES:
             name = menu_name(session)
             for directory in (MENU, *OTHER_MENUS):
@@ -545,48 +680,205 @@ class Registration:
                 )
                 if directory != MENU:
                     variants = (name, *variants)
-                require(
-                    not any(h.present(directory / variant) for variant in variants),
-                    f"conflicting GDM identifier {name}",
+                for variant in variants:
+                    alternative = directory / variant
+                    exists = observe(
+                        findings,
+                        "asset-unreadable",
+                        alternative,
+                        lambda: h.present(alternative),
+                    )
+                    if exists is True:
+                        findings.append(
+                            finding(
+                                "foreign-session-id",
+                                alternative,
+                                f"conflicting GDM identifier {name}",
+                            )
+                        )
+        roots_present = observe(
+            findings, "gc-roots-unreadable", GC_ROOTS, lambda: h.present(GC_ROOTS)
+        )
+        if roots_present is True:
+            for directory in (GC_ROOTS.parent, GC_ROOTS):
+                observe(
+                    findings,
+                    "gc-roots-unreadable",
+                    directory,
+                    lambda: h.directory(directory),
                 )
-        if h.present(GC_ROOTS):
-            h.directory(GC_ROOTS.parent)
-            h.directory(GC_ROOTS)
         for bundle in record["retained"]:
-            require(
-                h.link(h.pin_path(bundle)) == bundle,
-                "a retained session GC root changed",
-            )
+            name = h.pin_path(bundle)
+            pinned = observe(findings, "foreign-gc-root", name, lambda: h.link(name))
+            if pinned is not UNREADABLE and pinned != bundle:
+                code = "missing-gc-root" if pinned is None else "foreign-gc-root"
+                findings.append(
+                    finding(code, name, "a retained session GC root changed")
+                )
         candidate = pending["target"] if pending else None
         if candidate and candidate not in record["retained"]:
-            pin = h.link(h.pin_path(candidate))
-            require(pin in (None, candidate), "foreign candidate GC root")
+            name = h.pin_path(candidate)
+            pin = observe(findings, "foreign-gc-root", name, lambda: h.link(name))
+            if pin is not UNREADABLE and pin not in (None, candidate):
+                findings.append(
+                    finding("foreign-gc-root", name, "foreign candidate GC root")
+                )
         return current
 
-    def plan(self, argument):
+    def inspect(self, record):
+        findings = []
+        current = self.observe_surface(record, findings)
+        if findings:
+            raise RegistrationError(findings[0]["message"])
+        return current
+
+    def public_status(self):
+        """Inspect registration and its exact selection without opening the private journal."""
         h = self.host
-        candidate = h.resolve_export(argument)
-        record = h.load_record()
-        current = self.inspect(record)
-        require(
-            record["pending"] is None, "registration was interrupted. Run rollback."
-        )
-        h.export(candidate)
-        require(h.factory_files(), "no stock Ubuntu or GNOME session entry was found")
-        if candidate not in record["retained"]:
-            require(
-                h.link(h.pin_path(candidate)) is None,
-                "candidate GC root already exists",
+        findings = []
+        receipt = observe(findings, "receipt-unverified", RECEIPT, h.load_receipt)
+        journal = observe(findings, "journal-unverified", RECORD, h.journal_present)
+        state = "receipt" if isinstance(receipt, dict) else "empty"
+        if receipt is UNREADABLE or journal is UNREADABLE:
+            state = "unverified"
+        elif receipt is None and journal:
+            state = "legacy"
+            findings.append(
+                finding(
+                    "legacy-private-state",
+                    RECORD,
+                    "The private registration has no public receipt. An authorized registration can verify it.",
+                )
             )
+        record = receipt if isinstance(receipt, dict) else new_record()
+        expected = record["current"]
+        if state == "legacy":
+            # Observe the legacy graph without treating it as owned, settled,
+            # or eligible for an unverified unchanged result.
+            observed = observe(
+                findings, "foreign-selection", CURRENT, lambda: h.link(CURRENT)
+            )
+            if isinstance(observed, str) and BUNDLE.fullmatch(observed):
+                record = dict(record, current=observed, retained=[observed])
+        current = self.observe_surface(record, findings)
+        current = (
+            current if isinstance(current, str) and BUNDLE.fullmatch(current) else None
+        )
+        if current is not None:
+            observe(findings, "export-unverified", current, lambda: h.export(current))
+        if (
+            state == "receipt"
+            and journal is False
+            and record["retained"]
+            and record["pending"] is None
+        ):
+            findings.append(
+                finding(
+                    "missing-private-journal",
+                    RECORD,
+                    "The settled registration journal is missing.",
+                )
+            )
+        if record["pending"] is not None:
+            findings.append(
+                finding(
+                    "pending-registration",
+                    RECEIPT,
+                    "Registration requires recovery. Use the authorized rollback command.",
+                )
+            )
+        sampled = observe(findings, "receipt-unverified", RECEIPT, h.load_receipt)
+        if sampled != receipt:
+            state = "unverified"
+            findings.append(
+                finding(
+                    "registration-changed",
+                    RECEIPT,
+                    "Registration changed during inspection. Rerun status.",
+                )
+            )
+        factory = observe(findings, "factory-entries-unverified", MENU, h.factory_files)
+        if factory is UNREADABLE:
+            factory = []
+        if not factory:
+            findings.append(
+                finding(
+                    "missing-factory-session",
+                    MENU,
+                    "No stock Ubuntu or GNOME session entry was found.",
+                )
+            )
+        if state in ("legacy", "unverified"):
+            status = "unverified"
+        elif record["pending"] is not None:
+            status = "recovery-required"
+        elif findings:
+            status = "drifted"
+        else:
+            status = "registered" if current else "unregistered"
         return {
-            "action": "unchanged" if current == candidate else "register",
-            "candidate": candidate,
+            "schemaVersion": 1,
+            "status": status,
             "current": current,
+            "expectedCurrent": expected,
+            "currentVerified": status == "registered",
+            "previous": record["previous"] if state == "receipt" else None,
+            "rollbackAvailable": state == "receipt"
+            and (record["pending"] is not None or expected != record["previous"]),
+            "retained": record["retained"] if state == "receipt" else [],
+            "findings": findings,
             **publication_paths(),
-            "gcRoot": str(h.pin_path(candidate)),
-            "factoryEntries": h.factory_files(),
+            "factoryEntries": factory,
             "gdm": h.wayland_evidence(),
         }
+
+    def public_plan(self, argument):
+        """Preview an exact local export as the operator's unprivileged account."""
+        h = self.host
+        result = self.public_status()
+        findings = list(result["findings"])
+        action = "blocked"
+        candidate = observe(
+            findings, "candidate-unverified", STORE, lambda: h.resolve_export(argument)
+        )
+        pin = None
+        if candidate is not UNREADABLE:
+            if candidate != result["current"] or not result["currentVerified"]:
+                observe(
+                    findings,
+                    "candidate-unverified",
+                    candidate,
+                    lambda: h.export(candidate),
+                )
+            pin = h.pin_path(candidate)
+            root = observe(findings, "foreign-gc-root", pin, lambda: h.link(pin))
+            known = candidate in result["retained"]
+            legacy = (
+                [item["code"] for item in findings] == ["legacy-private-state"]
+                and candidate == result["current"]
+                and root == candidate
+            )
+            if root is not UNREADABLE and root is not None and not known and not legacy:
+                findings.append(
+                    finding("foreign-gc-root", pin, "candidate GC root already exists")
+                )
+            if not findings:
+                action = "unchanged" if result["current"] == candidate else "register"
+            elif legacy:
+                action = "reconcile"
+        return {
+            **result,
+            "findings": findings,
+            "action": action,
+            "candidate": candidate if candidate is not UNREADABLE else None,
+            "gcRoot": str(pin) if pin else None,
+        }
+
+    def plan(self, argument):
+        result = self.public_plan(argument)
+        if result["action"] == "blocked":
+            raise RegistrationError(result["findings"][0]["message"])
+        return result
 
     def status(self):
         h = self.host
@@ -648,6 +940,7 @@ class Registration:
         recovered = dict(record, pending=None, retained=sorted(retained))
         self.inspect(recovered)
         h.write_record(recovered, record)
+        h.write_receipt(recovered)
         return self.status()
 
     def transition(self, record, target):
@@ -656,8 +949,16 @@ class Registration:
         require(
             record["pending"] is None, "registration was interrupted. Run rollback."
         )
+        receipt = h.load_receipt()
+        require(
+            receipt is None or receipt["pending"] is None,
+            "registration publication was interrupted. Run rollback.",
+        )
         if target == record["current"]:
-            return self.status()
+            result = self.status()
+            if receipt is not None or h.journal_present():
+                h.write_receipt(record)
+            return result
         new_pin = target is not None and target not in record["retained"]
         if target is not None:
             h.export(target)
@@ -670,6 +971,7 @@ class Registration:
             )
         h.state_directory()
         pending = dict(record, pending={"target": target})
+        h.write_receipt(pending)
         h.write_record(pending, record)
         try:
             if new_pin:
@@ -687,6 +989,7 @@ class Registration:
             )
             self.inspect(settled)
             h.write_record(settled, pending)
+            h.write_receipt(settled)
         except (Exception, KeyboardInterrupt):
             try:
                 self.restore()
@@ -705,6 +1008,13 @@ class Registration:
         if action == "rollback":
             if record["pending"] is not None:
                 return self.restore()
+            receipt = h.load_receipt()
+            if receipt is not None and receipt != record:
+                # An interruption between the two records leaves the private
+                # commit authoritative after the actual graph checks out.
+                result = self.status()
+                h.write_receipt(record)
+                return result
             require(
                 record["current"] != record["previous"], "no prior selection to restore"
             )
@@ -733,25 +1043,41 @@ def main(argv=None):
     options = parser.parse_args(argv)
     host = Host()
     registration = Registration(host)
+    if options.action in ("plan", "status"):
+        findings = []
+        platform = observe(
+            findings, "platform-unverified", "/usr/sbin/gdm3", host.platform
+        )
+        if platform is UNREADABLE:
+            result = {
+                "schemaVersion": 1,
+                "status": "unverified",
+                "current": None,
+                "currentVerified": False,
+                "findings": findings,
+                "factoryEntries": [],
+            }
+            if options.action == "plan":
+                result.update(action="blocked", candidate=None, gcRoot=None)
+        elif options.action == "plan":
+            result = registration.public_plan(options.export)
+        else:
+            result = registration.public_status()
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
     try:
         require(os.geteuid() == 0, "use sudo for the local GDM registration commands")
         host.platform()
-        if options.action == "plan":
-            result = registration.plan(options.export)
-        elif options.action == "status":
-            result = registration.status()
-        else:
-            from . import greeter
-            from .lock import host_lock
+        from . import greeter
+        from .lock import host_lock
 
-            try:
-                with host_lock():
-                    greeter.require_registration_idle()
-                    result = registration.change(
-                        options.action, getattr(options, "export", None)
-                    )
-            except (greeter.GreeterError, RuntimeError) as exc:
-                raise RegistrationError(str(exc)) from None
+        try:
+            with host_lock():
+                greeter.require_registration_idle()
+                registration.change(options.action, getattr(options, "export", None))
+                result = registration.public_status()
+        except (greeter.GreeterError, RuntimeError) as exc:
+            raise RegistrationError(str(exc)) from None
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except KeyboardInterrupt:
