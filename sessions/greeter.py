@@ -503,6 +503,8 @@ class Host:
             require(expected.get("FragmentPath") == str(self.path(UNIT_PATH)) and not expected.get("DropInPaths"),
                     "the managed greetd unit is overridden")
             self.arm(record)
+            require(self.vendor()[0] == factory, "the factory display-manager selector changed during preparation")
+            self.idle()
             self.systemctl("start", UNIT)
             self.runtime(record)
         except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):

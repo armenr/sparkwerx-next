@@ -34,6 +34,7 @@ class Fixture(greeter.Host):
         self.console_busy = False
         self.registration_ready = True
         self.graphics_ready = True
+        self.login_during_preparation = False
         for item in (greeter.GCREL.parent, greeter.SELECTOR.parent, greeter.PAM[0].parent,
                      greeter.STATE.parent, greeter.LOCK.parent, greeter.NATIVE_SELECTOR.parent):
             self.path(item).mkdir(parents=True, exist_ok=True)
@@ -72,6 +73,11 @@ class Fixture(greeter.Host):
 
     def idle(self):
         greeter.require(not self.console_busy, "close the desktop first")
+
+    def arm(self, record):
+        super().arm(record)
+        if self.login_during_preparation:
+            self.console_busy = True
 
     def settled_registration(self):
         greeter.require(self.registration_ready, "finish or recover native session registration before switching greeters")
@@ -255,6 +261,14 @@ class GreeterTest(unittest.TestCase):
         code, _, error = self.main("apply", "--bundle", BUNDLE, "--console-ready")
         self.assertEqual(code, 1)
         self.assertIn("simulated greetd failure", error)
+        self.assert_restored()
+
+    def test_aborts_if_a_vendor_login_appears_after_the_guard_armed(self):
+        self.host.login_during_preparation = True
+        code, _, error = self.main("apply", "--bundle", BUNDLE, "--console-ready")
+        self.assertEqual(code, 1)
+        self.assertIn("close the desktop", error)
+        self.assertNotIn(("start", greeter.UNIT), self.host.events)
         self.assert_restored()
 
     def test_unconfirmed_reboot_keeps_gdm_and_cleanup_is_repeatable(self):
