@@ -190,11 +190,13 @@ def ssh_enabled_at_pin():
 def enroll():
     cli = BASE / "tailscale"
     state = tail_json("status", "--json", "--peers=false")["BackendState"]
-    if state in ("NoState", "NeedsLogin"):
+    if state != "Running":
         # Only this interactive upstream command presents the private login URL.
-        subprocess.run([cli, "up", "--ssh", "--accept-dns=false"], check=True)
-    elif state != "Running":
-        subprocess.run([cli, "up"], check=True)
+        # Release the installation lock if an approval or lost terminal leaves it waiting.
+        args = ["--ssh", "--accept-dns=false"] if state in ("NoState", "NeedsLogin") else []
+        result = subprocess.run([cli, "up", *args, "--timeout=5m"])
+        if result.returncode:
+            raise ValueError("Tailscale sign-in is incomplete. Check network access and device approval, then retry apply.")
     if not ssh_enabled_at_pin():
         subprocess.run([cli, "set", "--ssh=true", "--auto-update=false"], check=True)
         if not ssh_enabled_at_pin():
@@ -326,5 +328,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        sys.exit("Management bootstrap interrupted. Run apply again to resume enrollment.")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         sys.exit(f"Management bootstrap stopped: {error}")

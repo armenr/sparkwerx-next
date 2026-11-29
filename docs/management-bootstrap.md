@@ -1,8 +1,24 @@
 # Restore Tailscale management after first boot
 
-The inspected NVIDIA factory recovery image did not include Tailscale. After NVIDIA first boot, confirm ordinary network access and the Unix account you created. Keep the physical console or an independent LAN SSH session open. Use this bootstrap on a clean installation. When a Spark already has working Tailscale, use its existing provider and continue with the [onboarding guide](cluster-onboarding.md).
+The inspected NVIDIA factory recovery image did not include Tailscale. After NVIDIA first boot, confirm ordinary network access and the Unix account you created. Keep the physical console or an independent LAN SSH session open. Each Spark enrolls separately, including the first member of a future pair.
+
+## Enroll from the Spark console
+
+From the public release checkout, run these commands as your ordinary Unix account. The plan works before Nix is installed. Complete local Nix setup before applying a fresh installation.
+
+```sh
+./sparkwerx management plan
+./sparkwerx management apply
+./sparkwerx management plan
+```
+
+On a clean Spark, the first plan identifies the selected Tailscale version and the service to install. Apply builds the locked `tailscale-bootstrap` flake output locally, keeps it rooted for the duration of enrollment and runs the release's digest-checked activation command. Approve sudo at the console. Open the private enrollment URL shown by Tailscale, choose your tailnet and complete any required administrator approval. Record the assigned DNS name and stable node ID locally for the workstation check below. A packaged operator uses the flake source shipped with that release.
+
+The final plan reports the selected and active daemon versions, systemd ownership, boot activation, enrollment, Tailscale SSH preference and kernel tunnel. A successful apply ends with `no-change`. The SparkWerx CLI is available at `/opt/sparkwerx-tailscale/tailscale`. Use the workstation verification below to check the actual SSH route and Unix login. A sign-in attempt waits up to five minutes for approval. If it times out or the terminal closes, repeat the same apply command to resume. An existing compatible service that is ready at boot keeps its current version and owner. If its enrollment or SSH preference needs attention, the plan reports the missing evidence for its owner to resolve.
 
 ## Prepare the bundle on the management workstation
+
+This also provides an installation path for a Spark that has factory Python and no local Nix. A management workstation can use the same bundle to verify the enrolled Spark's identity.
 
 From the pinned SparkWerx checkout, run:
 
@@ -33,4 +49,4 @@ The legacy SparkWerx migration handled a different starting point, an existing a
 
 On November 29, 2026, the stable ARM64 feed and upstream release both listed Tailscale **1.104.7**. The locked Nixpkgs revision `113c616` also specified 1.104.7. The flake packages the vendor's static ARM64 binaries so the same payload can be prepared on a Mac or Linux workstation and run on DGX OS. Its pinned archive SHA-256, `d6bed2720310b328b861f943d7b4016c5358a9bad60575eb51e8143b79068484`, matched the vendor checksum and the downloaded archive. [Upstream stable feed](https://pkgs.tailscale.com/stable/?mode=json) · [Release](https://github.com/tailscale/tailscale/releases/tag/v1.104.7) · [Vendor checksum](https://pkgs.tailscale.com/stable/tailscale_1.104.7_arm64.tgz.sha256) · [Static installation](https://tailscale.com/docs/install/static)
 
-The Mac built the bundle with Nix and ran seven lifecycle tests. In a network-isolated ARM64 Linux container, both binaries reported 1.104.7, `systemd-analyze verify` accepted the shipped unit, and real `systemctl --root=/ enable` created the expected boot links. Repeated apply preserved the installed executable inode, rollback removed the owned links, and reactivation preserved the fixture's enrollment marker. A symlink through a writable directory was rejected. All three workstation-generated commands rejected a substituted executable archive. The disposable daemon used userspace networking, a simulated service manager and a stubbed enrollment step. The physical cold-start gate is a real kernel tunnel, browser enrollment and successful workstation identity checks before and after reboot.
+The Mac built the bundle with Nix and ran seven lifecycle tests. In a network-isolated ARM64 Linux container, both binaries reported 1.104.7, `systemd-analyze verify` accepted the shipped unit, and real `systemctl --root=/ enable` created the expected boot links. Repeated apply preserved the installed executable inode, rollback removed the owned links, and reactivation preserved the fixture's enrollment marker. A symlink through a writable directory was rejected. All three workstation-generated commands rejected a substituted executable archive. The disposable daemon used userspace networking, a simulated service manager and a stubbed enrollment step. A separate ARM64 Debian rehearsal used real Nix, sudo, systemd and a kernel tunnel. An ordinary account planned a clean host and applied the locally built bundle. With the test container disconnected from the network, the next plan observed the enabled service, active daemon version, SSH preference and tunnel, and reported enrollment pending. A physical cold-start rehearsal still needs browser enrollment and workstation identity checks before and after reboot.
