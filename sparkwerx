@@ -1,28 +1,11 @@
 #!/usr/bin/env python3
-"""Inspect, commission, and qualify DGX Sparks over Tailscale SSH."""
+"""Set up this DGX Spark or administer existing Sparks from a workstation."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-import getpass
-import json
 from pathlib import Path
-import re
-import subprocess
 import sys
 
-from lib.fabric_ports import selected_paths, link_state
-from lib.fabric_auth import read_passwords, run_root
-from lib.fabric_profile import prior_evidence, record_qualification
-
-
-ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
-LABEL = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
-
-
-def dns_name(value):
-    return (isinstance(value, str) and len(value) <= 253 and
-            not re.fullmatch(r"[.0-9]+", value) and
-            all(LABEL.fullmatch(part) for part in value.split(".")))
+from lib.commission import ACCOUNT, PROBE, dns_name, handle_pair, handle_standalone, inspect_nodes
 
 
 def destination(value):
@@ -30,293 +13,6 @@ def destination(value):
     if not sep or not ACCOUNT.fullmatch(account) or not dns_name(peer):
         raise argparse.ArgumentTypeError("expected a Unix account and Tailscale DNS name (USER@PEER)")
     return value
-
-
-def inspect(peer, program, port, existing=False):
-    command = "python3 -" if port is None else f"python3 - --fabric-port {port}"
-    if existing:
-        command += " --runtime-only"
-    try:
-        result = subprocess.run(
-            ["tailscale", "ssh", peer, command], input=program,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=40,
-        )
-    except FileNotFoundError:
-        return None, "Tailscale CLI unavailable on the management workstation"
-    except subprocess.TimeoutExpired:
-        return None, "SSH inspection timed out"
-    except OSError:
-        return None, "could not start Tailscale SSH"
-    if result.returncode:
-        return None, "SSH inspection failed; check peer access and remote Python 3"
-    try:
-        facts = json.loads(result.stdout)
-    except (ValueError, UnicodeError):
-        return None, "remote inspection returned unreadable data"
-    if not isinstance(facts, dict):
-        return None, "remote inspection returned an unexpected format"
-    return facts, None
-
-
-def scalar(facts, key, pattern):
-    value = facts.get(key)
-    if isinstance(value, str) and len(value) <= 120 and re.fullmatch(pattern, value):
-        return value
-    return None
-
-
-def observe(peer, facts, error):
-    """Validate host identity and retain the probe evidence for all consumers."""
-    if error:
-        return {"peer": peer, "inspection_error": error, "issues": [error]}
-
-    account = scalar(facts, "account", ACCOUNT)
-    hostname = facts.get("hostname")
-    hostname = hostname if dns_name(hostname) else None
-    architecture = scalar(facts, "architecture", r"[A-Za-z0-9_-]+")
-    model = scalar(facts, "model", r"[A-Za-z0-9_ ,.()-]+")
-    release = scalar(facts, "dgx_release", r"[0-9]+(?:[.][0-9]+)+(?:[-+][A-Za-z0-9.-]+)?")
-    kernel = scalar(facts, "kernel", r"[A-Za-z0-9._+-]+")
-    gpu = scalar(facts, "gpu", r"[A-Za-z0-9_ ().-]+")
-    issues = []
-    if not account or account != peer.split("@", 1)[0]:
-        issues.append("requested Unix account could not be confirmed")
-    if not hostname:
-        issues.append("OS hostname unavailable")
-    if architecture != "aarch64" or re.sub(r"[ _-]", "", model or "").lower() != "nvidiadgxspark":
-        issues.append("ARM64 DGX Spark hardware could not be confirmed")
-    if not gpu or not re.search(r"\bGB10\b", gpu, re.I):
-        issues.append("working GB10 GPU could not be confirmed")
-    if not release or not kernel:
-        issues.append("DGX OS or running kernel unavailable")
-    return {
-        "peer": peer, "issues": issues, "account": account, "hostname": hostname,
-        "architecture": architecture, "model": model, "dgx_release": release,
-        "kernel": kernel, "gpu": gpu, "nix": facts.get("nix"),
-        "boot_digest": scalar(facts, "boot_digest", r"[0-9a-f]{64}"),
-        "gpu_digest": scalar(facts, "gpu_digest", r"[0-9a-f]{64}"),
-        "ordinary_ipv4_default": facts.get("ordinary_ipv4_default"),
-        "interfaces": facts.get("interfaces"), "fabric_config": facts.get("fabric_config"),
-    }
-
-
-def report(node):
-    print(f"\nPeer: {node['peer'].split('@')[1]}")
-    if node.get("inspection_error"):
-        print("  Inspection:", node["inspection_error"])
-        return
-    print(f"  Unix account: {node['account'] or 'unknown'} | OS hostname: {node['hostname'] or 'unknown'}")
-    print(f"  Model: {node['model'] or 'unknown'} | Architecture: {node['architecture'] or 'unknown'}")
-    print(f"  DGX OS: {node['dgx_release'] or 'unknown'} | Kernel: {node['kernel'] or 'unknown'}"
-          f" | GPU: {node['gpu'] or 'unknown'}")
-    nix = node["nix"]
-    print("  Nix:", "present" if nix is True else "absent" if nix is False else "unknown")
-    route = node["ordinary_ipv4_default"]
-    print("  Ordinary physical IPv4 default route:",
-          "observed" if route is True else "not observed" if route is False else "unknown")
-    print("  Inspection:", ", ".join(node["issues"]) or "Spark and management access verified")
-    if not isinstance(node["interfaces"], list) or not node["interfaces"]:
-        print("  ConnectX-7 Ethernet interfaces: none visible or inventory unavailable")
-        return
-    for row in node["interfaces"]:
-        if not isinstance(row, dict):
-            continue
-        name = scalar(row, "name", r"[A-Za-z0-9_.-]{1,15}") or "unknown"
-        bdf = scalar(row, "pci_bdf", r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}[.][0-7]") or "unknown"
-        roce = scalar(row, "roce", r"[A-Za-z0-9_.-]+") or "unknown"
-        carrier = row.get("carrier")
-        speed = row.get("speed_mbps")
-        speed_text = f", {speed} Mb/s" if carrier is True and type(speed) is int and speed > 0 else ""
-        port = row.get("qsfp_port")
-        port_text = str(port) if type(port) is int and port in (0, 1) else "unknown"
-        print(f"  ConnectX-7 {name}: carrier "
-              f"{'up' if carrier is True else 'down' if carrier is False else 'unknown'}{speed_text}"
-              f" | QSFP {port_text} | PCI {bdf} | RoCE {roce}")
-
-
-def identity_issue(nodes):
-    first, second = nodes
-    if first["issues"] or second["issues"]:
-        return "Resolve the reported node inspection issues."
-    comparable = [k for k in ("gpu_digest", "boot_digest") if first.get(k) and second.get(k)]
-    if any(first[k] == second[k] for k in comparable):
-        return "Both destinations reported the same GPU or boot identity. Select two distinct Sparks."
-    if not comparable:
-        return "Could not distinguish the two machines. Check access to GPU UUIDs or boot IDs."
-    return None
-
-
-def read_root_fabric(peers, nodes, port, probe, passwords):
-    program = (b"__name__ = 'sparkwerx_probe'\n" + probe +
-               f"\nprint(json.dumps(collect_fabric({port})))\n".encode())
-    for peer, node in zip(peers, nodes):
-        try:
-            result = run_root(peer, program, passwords[peer])
-            if result.returncode:
-                print(f"{peer}: sudo declined the fabric inspection or the worker could not run.")
-                return False
-            evidence = json.loads(result.stdout)
-            for key in ("interfaces", "ordinary_ipv4_default", "fabric_config"):
-                node[key] = evidence[key]
-        except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-            print(f"{peer}: privileged fabric evidence unavailable. Check connectivity and sudo access.")
-            return False
-    return True
-
-
-def configure_nodes(peers, action, bundle=None):
-    from lib.standalone import configure
-    for peer in peers:
-        print(f"Node environment: {peer}", flush=True)
-        status = configure(peer, action, bundle)
-        if status:
-            return status
-    return 0
-
-
-def inspect_environments(nodes, bundle=None):
-    from lib.standalone import inspect_environment
-    for node in nodes:
-        print(f"Node environment: {node['peer']}", flush=True)
-        status, fingerprint = inspect_environment(node["peer"], bundle)
-        if status == "no-change" and not re.fullmatch(r"[a-f0-9]{64}", fingerprint or ""):
-            status = "insufficient"
-        node["environment_status"] = status
-        node["release_fingerprint"] = fingerprint
-    return all(node["environment_status"] == "no-change" for node in nodes)
-
-
-def show_plan(nodes, fabric, action):
-    print(f"Fabric plan: {fabric}")
-    if action == "plan":
-        states = [n.get("environment_status", "insufficient") for n in nodes] + [fabric]
-        overall = "insufficient" if "insufficient" in states else "changes" if "changes" in states else "no-change"
-        print(f"Configuration plan: {overall}")
-
-
-def existing_endpoints(nodes, port):
-    endpoints = [selected_paths(node["interfaces"], port) for node in nodes]
-    if not all(node.get("gpu_digest") and node.get("boot_digest") for node in nodes):
-        return None
-    for paths in endpoints:
-        if len(paths) != 2:
-            return None
-        if not all(scalar(row, "roce", r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}")
-                   and type(row.get("mtu")) is int and row["mtu"] > 0
-                   and isinstance(row.get("ipv4"), list) for row in paths):
-            return None
-        if paths[0]["roce"] == paths[1]["roce"]:
-            return None
-    return endpoints
-
-
-def handle_pair(peers, nodes, port, action, probe, ask_sudo, existing, bundle=None):
-    issue = identity_issue(nodes)
-    state = "unknown" if issue else link_state(nodes, port)
-    print(f"\nLink: {state}")
-    print("Peer-to-peer reachability, RDMA and NCCL are unverified by link inspection.")
-    if issue:
-        show_plan(nodes, "insufficient", action)
-        print("Next:", issue)
-        return 1
-    passwords = {}
-    if ask_sudo and (action in ("rollback", "resume") or state == "connected-unverified"):
-        try:
-            passwords = read_passwords(peers)
-        except (ValueError, EOFError, KeyboardInterrupt, getpass.GetPassWarning) as error:
-            print(f"Unable to obtain local sudo approval: {error}", file=sys.stderr)
-            return 1
-    if action in ("rollback", "resume"):
-        from lib.fabric_transaction import execute
-        return execute(peers, None, action, port, passwords=passwords)
-
-    if action in ("plan", "qualify"):
-        environments_ready = inspect_environments(nodes, bundle)
-        if action == "qualify" and not environments_ready:
-            print("Qualification requires the verified pinned runtime on both nodes. Run onboarding first.")
-            return 1
-    if state != "connected-unverified":
-        show_plan(nodes, "insufficient", action)
-        if state == "disconnected":
-            print(f"Next: Check the supported cable between port {port} on each Spark and rerun.")
-        else:
-            print(f"Next: Incomplete or asymmetric evidence for QSFP port {port}. "
-                  "Check both cable endpoints and the Ethernet-to-RoCE mappings on both hosts.")
-        return 0 if action == "plan" else 1
-
-    endpoints = existing_endpoints(nodes, port)
-    if existing:
-        if not endpoints:
-            show_plan(nodes, "insufficient", action)
-            print("Next: Confirm both GPU and boot identities, RoCE names, MTUs and live addresses.")
-            return 0 if action == "plan" else 1
-        show_plan(nodes, "no-change", action)
-        print("Existing-fabric profile: zero managed network changes. Qualification checks the data path.")
-        if action == "plan":
-            print("Qualification record for this boot and setup:",
-                  "present" if environments_ready and prior_evidence(nodes, endpoints, port) else "absent")
-            return 0
-        from lib.qualify import qualify
-        if action == "apply":
-            rc = configure_nodes(peers, "apply", bundle)
-            if rc:
-                return rc
-            if not inspect_environments(nodes, bundle):
-                print("The installed environment on one or both nodes did not verify.")
-                return 1
-            return qualify(peers, endpoints, on_success=lambda results:
-                           record_qualification(nodes, endpoints, port, results))
-        return qualify(peers, endpoints)
-
-    if ask_sudo:
-        if not read_root_fabric(peers, nodes, port, probe, passwords):
-            show_plan(nodes, "insufficient", action)
-            return 1
-        if link_state(nodes, port) != "connected-unverified":
-            show_plan(nodes, "insufficient", action)
-            print("Next: physical port evidence changed during inspection. Reinspect the pair.")
-            return 1
-    from lib.fabric_plan import plan_fabric
-    status, lines, plans = plan_fabric(nodes, port)
-    show_plan(nodes, status, action)
-    for line in lines:
-        print(" ", line)
-    if action == "plan":
-        return 0
-    if status == "insufficient":
-        return 1
-    if action == "qualify":
-        if status != "no-change":
-            print("Apply the proposed fabric changes before qualifying the pair.")
-            return 1
-        from lib.qualify import qualify
-        return qualify(peers, [selected_paths(node["interfaces"], port) for node in nodes])
-    rc = configure_nodes(peers, "apply", bundle)
-    if rc:
-        return rc
-    if not inspect_environments(nodes, bundle):
-        print("The installed environment on one or both nodes did not verify.")
-        return 1
-    from lib.fabric_transaction import execute
-    return execute(peers, plans, "apply", port, passwords=passwords)
-
-
-def handle_standalone(node, action, bundle=None):
-    if node["issues"]:
-        print("\nStandalone: unknown")
-        print("Next: Resolve the reported inspection issues, then retry.")
-        return 1
-    peer = node["peer"]
-    print("\nStandalone: inspected")
-    if action == "plan":
-        inspect_environments([node], bundle)
-        print("Configuration plan:", node["environment_status"])
-        return int(node["environment_status"] == "insufficient")
-    if action == "qualify":
-        from lib.qualify import qualify
-        return qualify([peer], None)
-    from lib.standalone import configure
-    return configure(peer, action, bundle)
 
 
 def add_targets(parser):
@@ -359,12 +55,25 @@ def main():
     commands.add_parser("management", help="inspect or enable Tailscale on this Spark")
     commands.add_parser("userland", help="manage the local Nix runtime and user environment")
     add_onboard(commands)
+    from lib import setup
+    setup.add_parser(commands, destination)
     cluster = commands.add_parser("cluster", help="alias for the onboarding workflow")
-    add_onboard(cluster.add_subparsers(required=True))
+    cluster_commands = cluster.add_subparsers(required=True)
+    add_onboard(cluster_commands)
+    setup.add_assisted(cluster_commands, destination)
     qualify = commands.add_parser("qualify", help="verify the local GPU or direct two-node GPU data path")
     qualify.set_defaults(action="qualify")
     add_targets(qualify)
-    args = parser.parse_args()
+    args = parser.parse_args(sys.argv[1:] or ["setup"])
+    if args.command == "setup" or getattr(args, "assisted", False):
+        try:
+            return setup.run(args)
+        except (OSError, ValueError, RuntimeError, EOFError) as error:
+            print(f"Setup incomplete: {error}", file=sys.stderr)
+            return 1
+        except KeyboardInterrupt:
+            print("Setup interrupted. Run the same setup command to resume.", file=sys.stderr)
+            return 130
     if len(args.peers) > 2:
         parser.error("SparkWerx currently supports one standalone Spark or one direct pair")
     pair = len(args.peers) == 2
@@ -384,15 +93,11 @@ def main():
     existing = pair and args.profile != "managed"
     port = (0 if args.port is None else args.port) if pair else None
     try:
-        program = (Path(__file__).resolve().parent / "lib" / "inspect_spark.py").read_bytes()
+        program = PROBE.read_bytes()
     except OSError:
         sys.exit("Could not read the remote probe. Run SparkWerx from a complete checkout.")
     print("Read-only Spark onboarding preview" if args.action == "plan" else "Inspecting Spark endpoints")
-    with ThreadPoolExecutor(max_workers=len(args.peers)) as pool:
-        probes = [pool.submit(inspect, peer, program, port, existing) for peer in args.peers]
-        nodes = [observe(peer, *probe.result()) for peer, probe in zip(args.peers, probes)]
-    for node in nodes:
-        report(node)
+    nodes = inspect_nodes(args.peers, program, port, existing)
     if pair:
         return handle_pair(args.peers, nodes, port, args.action, program, args.ask_sudo, existing, bundle)
     return handle_standalone(nodes[0], args.action, bundle)

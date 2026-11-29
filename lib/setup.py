@@ -1,0 +1,341 @@
+"""Guide a Spark through local setup and verify a declared two-node membership."""
+
+from pathlib import Path
+import uuid
+
+from . import commission, setup_state
+from .transport import LOCAL
+
+
+ROLES = ("standalone", "first", "join")
+
+
+def add_parser(commands, destination):
+    setup = commands.add_parser("setup", help="set up this Spark after NVIDIA first boot", allow_abbrev=False)
+    actions = setup.add_mutually_exclusive_group()
+    for mode in ("plan", "apply"):
+        actions.add_argument("--" + mode, dest="action", action="store_const", const=mode)
+    setup.add_argument("--role", choices=ROLES)
+    setup.add_argument("--cluster", help="new cluster name or the existing cluster's handoff")
+    setup.add_argument("--peer", type=destination, help="permitted USER@DNS of the first Spark for joining")
+    setup.add_argument("--port", type=int, choices=(0, 1), help="QSFP socket on both Sparks (default 0)")
+    setup.add_argument("--runtime-bundle", type=Path, metavar="DIR")
+
+
+def add_assisted(commands, destination):
+    join = commands.add_parser("join", help="complete a declared join from an authorized fleet workstation")
+    actions = join.add_mutually_exclusive_group(required=True)
+    for mode in ("plan", "apply"):
+        actions.add_argument("--" + mode, dest="action", action="store_const", const=mode)
+    join.add_argument("peers", type=destination, nargs=2, metavar="USER@PEER", help="first Spark, then joining Spark")
+    join.add_argument("--runtime-bundle", type=Path, metavar="DIR")
+    join.set_defaults(assisted=True)
+
+
+def role_selection(args, saved):
+    if args.role:
+        return args.role
+    if saved and args.action:
+        return saved["role"]
+    print("What are you setting this Spark up to do?")
+    print("  1. Standalone Spark\n  2. First member of a new cluster\n  3. Join an existing cluster")
+    if saved:
+        print(f"Press Enter to resume this Spark's {saved['role']} setup.")
+    choice = input("Choose standalone, first or join: ").strip().lower()
+    if not choice and saved:
+        return saved["role"]
+    choices = {**dict(zip(("1", "2", "3"), ROLES)), **{role: role for role in ROLES}}
+    if choice not in choices:
+        raise ValueError("Choose standalone, first or join. For scripting, pass --role and --plan or --apply.")
+    return choices[choice]
+
+
+def intent_fields(args, role, saved):
+    previous = saved if saved and saved["role"] == role else {}
+    cluster = previous.get("cluster")
+    name = previous.get("name")
+    peer = previous.get("peer")
+    first_gpu = previous.get("expected_first")
+    port = args.port if args.port is not None else previous.get("port")
+    selection = args.cluster
+    if role == "standalone" and (selection or args.peer or port is not None):
+        raise ValueError("Cluster, peer and port options require a cluster role")
+    if role != "join" and args.peer:
+        raise ValueError("A first member can be set up before its sibling. --peer is for joining.")
+    if role == "first":
+        if not selection and not previous and args.action is None:
+            selection = input("New cluster name (Enter to generate an ID): ").strip()
+        if selection:
+            try:
+                cluster = str(uuid.UUID(selection))
+            except ValueError:
+                name = selection
+    if role == "join":
+        if not selection and not cluster:
+            selection = input("Paste the first Spark's cluster handoff: ").strip()
+        if selection:
+            parts = selection.split("/")
+            if len(parts) > 3:
+                raise ValueError("Use the cluster ID or UUID/GPU/PORT handoff from the first Spark")
+            cluster = str(uuid.UUID(parts[0]))
+            if len(parts) >= 2:
+                first_gpu = parts[1]
+            if len(parts) == 3:
+                selected_port = int(parts[2])
+                if port is not None and selected_port != port:
+                    raise ValueError("Selected port differs from the first Spark's handoff")
+                port = selected_port
+        peer = args.peer or peer or input("First Spark's permitted USER@DNS: ").strip()
+        account, _, host = peer.partition("@")
+        if not commission.ACCOUNT.fullmatch(account) or not commission.dns_name(host):
+            raise ValueError("Expected the permitted Unix account and the first Spark's assigned Tailscale DNS name")
+    return dict(role=role, cluster=cluster, name=name, peer=peer, port=port, expected_first=first_gpu)
+
+
+def local_ready(node, state):
+    return (state and state.get("ready") and state.get("boot") == node["boot_digest"]
+            and node.get("environment_status") == "no-change"
+            and state.get("environment") == node.get("release_fingerprint"))
+
+
+def check_node(node):
+    if node["issues"] or not node.get("gpu_digest") or not node.get("boot_digest"):
+        raise ValueError("Setup requires a verified DGX Spark, its local account, GPU identity and boot identity")
+
+
+def handoff(state):
+    from . import setup_providers
+    if state.get("partner"):
+        print("A sibling is recorded. A live pair check requires both members.")
+        return
+    print("First member ready. Prepare the second Spark and choose Join an existing cluster.")
+    if state.get("name"):
+        print("Cluster name:", state["name"])
+    print("Cluster handoff:", f"{state['cluster']}/{state['gpu']}/{state['port']}")
+    address = setup_providers.local_destination()
+    if address:
+        print("First Spark login:", address)
+    else:
+        print("Use the permitted Unix account and the assigned DNS name from this Spark's enrollment.")
+
+
+def validate_members(first, joining, first_gpu, join_gpu):
+    if not first or first["role"] != "first" or first["gpu"] != first_gpu or not first["ready"]:
+        raise ValueError("The selected first Spark has no matching first-member setup with a verified local baseline")
+    if not joining or joining["role"] != "join" or joining["gpu"] != join_gpu:
+        raise ValueError("The additional Spark must first select Join an existing cluster in its local wizard")
+    if first["cluster"] != joining["cluster"] or first_gpu == join_gpu:
+        raise ValueError("The selected first member or cluster differs from the joining Spark's handoff")
+    if joining.get("expected_first") not in (None, first_gpu):
+        raise ValueError("The first Spark's physical GPU differs from the supplied cluster handoff")
+    if first.get("partner") not in (None, join_gpu) or joining.get("partner") not in (None, first_gpu):
+        raise ValueError("An existing membership names a different physical Spark. Reassignment needs separate review.")
+    if first["port"] != joining["port"]:
+        raise ValueError("Members selected different QSFP sockets. Check the first Spark's handoff and cable.")
+
+
+def assisted_hint(first, port):
+    print(f"Direct join could not reach {first}. Keep both Sparks on their normal management network.")
+    print(f"Connect matching QSFP socket {port} on both Sparks. From a workstation authorized to reach both, run")
+    print(f"  ./sparkwerx cluster join --plan {first} USER@JOINING-SPARK")
+    print("Review that plan, then repeat with --apply. Each node's existing login policy remains in effect.")
+
+
+def member_receipt(peers, states):
+    first, joining = states
+    proof = first.get("proof")
+    if (not proof or proof != joining.get("proof") or first.get("partner") != joining["gpu"]
+            or joining.get("partner") != first["gpu"]):
+        return None
+    for peer, state in zip(peers, states):
+        record = setup_state.request(peer, "receipt", gpu=state["gpu"], cluster=state["cluster"],
+                                     partner=state["partner"], port=state["port"])
+        if not record or setup_state.receipt_digest(record) != proof:
+            return None
+    return record
+
+
+def join_pair(first_peer, join_peer, action, program, bundle, proposed=None):
+    # Direct setup executes rank zero on this Spark. Fleet-assisted setup preserves the explicit argument order.
+    direct = join_peer == LOCAL
+    peers = [join_peer, first_peer] if direct else [first_peer, join_peer]
+    order = [1, 0] if direct else [0, 1]
+    if first_peer == join_peer:
+        raise ValueError("Choose two distinct Sparks")
+    if not proposed:
+        # The authenticated first member's declaration supplies the socket for an assisted run.
+        inventory = commission.inspect_nodes([first_peer], program)
+        check_node(inventory[0])
+        first_state = setup_state.request(first_peer, "read", gpu=inventory[0]["gpu_digest"])
+        if not first_state or first_state["role"] != "first":
+            raise ValueError("The first destination has no first-member declaration")
+        port = first_state["port"]
+    else:
+        port = proposed["port"]
+    nodes = commission.inspect_nodes(peers, program, port, True)
+    if direct and nodes[order[0]].get("inspection_error"):
+        assisted_hint(first_peer, port)
+        return 1
+    for node in nodes:
+        check_node(node)
+    first_node, joining_node = (nodes[i] for i in order)
+    try:
+        first = setup_state.request(first_peer, "read", gpu=first_node["gpu_digest"])
+    except RuntimeError:
+        if direct:
+            assisted_hint(first_peer, port)
+        raise
+    joining = proposed if proposed is not None else setup_state.request(join_peer, "read", gpu=joining_node["gpu_digest"])
+    validate_members(first, joining, first_node["gpu_digest"], joining_node["gpu_digest"])
+    if not direct and not joining.get("expected_first") and not joining.get("partner") and first_peer != joining["peer"]:
+        raise ValueError("Use the first login recorded by the joining Spark, or supply its full physical handoff locally")
+    reciprocal = (first.get("partner") == joining["gpu"] and joining.get("partner") == first["gpu"]
+                  and first.get("proof") and first["proof"] == joining.get("proof"))
+    print("Membership:", "previous mutual proof recorded" if reciprocal else "pending mutual proof")
+    if action == "apply" and not joining["ready"]:
+        raise ValueError("Complete the joining Spark's local baseline before recording a pair")
+    outcome = {}
+    receipt = member_receipt([first_peer, join_peer], [first, joining]) if action == "plan" else None
+    rc = commission.handle_pair(peers, nodes, port, action, program, False, True, bundle, outcome, receipt or {})
+    if action == "plan":
+        config = outcome.get("configuration", "insufficient")
+        if config == "no-change" and not (receipt and outcome.get("current_proof")):
+            config = "changes"
+        print("Join plan:", config)
+        return rc or int(config == "insufficient")
+    if rc:
+        return rc
+    receipt = outcome.get("receipt")
+    if not receipt:
+        raise ValueError("The collective did not produce a verified receipt")
+    proof = setup_state.receipt_digest(receipt)
+    try:
+        for peer, own, other, live in ((first_peer, first, joining, first_node),
+                                       (join_peer, joining, first, joining_node)):
+            setup_state.request(peer, "accept", gpu=own["gpu"], role=own["role"], cluster=own["cluster"],
+                                partner=other["gpu"], port=port, proof=proof, receipt=receipt,
+                                expected_proof=own.get("proof"), boot=live["boot_digest"],
+                                environment=live["release_fingerprint"])
+        for peer, own, other in ((first_peer, first, joining), (join_peer, joining, first)):
+            accepted = setup_state.request(peer, "read", gpu=own["gpu"])
+            if not accepted or accepted.get("proof") != proof or accepted.get("partner") != other["gpu"]:
+                raise ValueError("Membership receipt changed during verification")
+    except (OSError, RuntimeError, ValueError) as error:
+        print("Collective verified. Membership reconciliation is incomplete. Repeat the same apply to repair both records.")
+        raise ValueError(str(error)) from error
+    print("Cluster membership verified and recorded on both Sparks.")
+    return 0
+
+
+def membership_observation(authorized_peer=None):
+    """User-owned evidence for maintenance. Only an independently supplied destination may be contacted."""
+    unknown = {"mode": "unknown", "role": None, "cluster": None, "local_gpu": None,
+               "peer_gpu": None, "destination": None}
+    try:
+        state = setup_state.read()
+        if not state or not state["ready"]:
+            return unknown
+        program = commission.PROBE.read_bytes()
+        node = commission.inspect_nodes([LOCAL], program, display=False)[0]
+        check_node(node)
+        if node["gpu_digest"] != state["gpu"]:
+            return unknown
+        commission.inspect_environments([node])
+        if not local_ready(node, state):
+            return unknown
+        result = {**unknown, "role": state["role"], "cluster": state["cluster"], "local_gpu": state["gpu"]}
+        if state["role"] in ("standalone", "first") and not state.get("partner"):
+            return {**result, "mode": state["role"]}
+        if not state.get("partner") or not state.get("proof") or not authorized_peer:
+            return unknown
+        account, _, host = authorized_peer.partition("@")
+        if not commission.ACCOUNT.fullmatch(account) or not commission.dns_name(host):
+            return unknown
+        peers = [LOCAL, authorized_peer]
+        nodes = commission.inspect_nodes(peers, program, state["port"], True, display=False)
+        if commission.identity_issue(nodes) or commission.link_state(nodes, state["port"]) != "connected-unverified":
+            return unknown
+        if [n["gpu_digest"] for n in nodes] != [state["gpu"], state["partner"]]:
+            return unknown
+        other = setup_state.request(authorized_peer, "read", gpu=state["partner"])
+        if not other or not other["ready"]:
+            return unknown
+        if state["role"] == "first":
+            validate_members(state, other, state["gpu"], other["gpu"])
+        else:
+            validate_members(other, state, other["gpu"], state["gpu"])
+        if not commission.inspect_environments(nodes) or not local_ready(nodes[1], other):
+            return unknown
+        record = member_receipt(peers, [state, other])
+        paths = commission.existing_endpoints(nodes, state["port"])
+        if not paths or not record or not commission.current_evidence(record, nodes, paths, state["port"]):
+            return unknown
+        return {**result, "mode": "pair", "peer_gpu": other["gpu"], "destination": authorized_peer}
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        return unknown
+
+
+def run(args):
+    program = commission.PROBE.read_bytes()
+    bundle = None
+    if args.runtime_bundle:
+        from .standalone_bundle import read_bundle
+        bundle = read_bundle(args.runtime_bundle)
+    if getattr(args, "assisted", False):
+        return join_pair(*args.peers, args.action, program, bundle)
+    from . import setup_providers
+    saved = setup_state.read()
+    role = role_selection(args, saved)
+    fields = intent_fields(args, role, saved)
+    node = commission.inspect_nodes([LOCAL], program)[0]
+    check_node(node)
+    proposed = setup_state.propose_intent(saved, node["gpu_digest"], **fields)
+    print("Selected role:", role)
+    if proposed.get("partner"):
+        print("A previous pair membership exists. Current health requires live verification of both members.")
+    stage = setup_providers.plan(role)
+    if stage not in ("no-change", "changes", "insufficient"):
+        raise ValueError("The local baseline provider returned an unknown plan")
+    commission.handle_standalone(node, "plan", bundle)
+    runtime = node["environment_status"]
+    states = [stage, runtime, "no-change" if saved == proposed and local_ready(node, saved) else "changes"]
+    overall = "insufficient" if "insufficient" in states else "changes" if "changes" in states else "no-change"
+    print("Local setup plan:", overall)
+    if args.action == "plan":
+        if role == "join":
+            return join_pair(proposed["peer"], LOCAL, "plan", program, bundle, proposed) or int(overall == "insufficient")
+        return int(overall == "insufficient")
+    if args.action is None:
+        if role == "join":
+            join_pair(proposed["peer"], LOCAL, "plan", program, bundle, proposed)
+        if input("Apply the local setup plan? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Setup stopped after preview.")
+            return 0
+    with setup_state.local_apply_lock():
+        return apply_local(node, fields, proposed, program, bundle)
+
+
+def apply_local(node, fields, proposed, program, bundle):
+    from . import setup_providers
+    role = proposed["role"]
+    fields["cluster"] = proposed["cluster"]
+    setup_state.save_intent(node["gpu_digest"], **fields)
+    setup_state.begin_apply(node["gpu_digest"], proposed["cluster"])
+    if setup_providers.apply(role):
+        print("Local baseline incomplete. Rerun setup after completing the reported provider step.")
+        return 1
+    if commission.handle_standalone(node, "apply", bundle):
+        return 1
+    if not commission.inspect_environments([node], bundle):
+        raise ValueError("The local runtime did not verify after apply")
+    if commission.handle_standalone(node, "qualify", bundle):
+        return 1
+    ready = setup_state.mark_ready(node["gpu_digest"], proposed["cluster"],
+                                   boot=node["boot_digest"], environment=node["release_fingerprint"])
+    if role == "first":
+        handoff(ready)
+    elif role == "join":
+        return join_pair(ready["peer"], LOCAL, "apply", program, bundle, ready)
+    else:
+        print("Standalone Spark ready.")
+    return 0

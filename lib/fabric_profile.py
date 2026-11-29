@@ -42,6 +42,11 @@ def prior_evidence(nodes, endpoints, port):
         record = json.loads(evidence_path(nodes, port).read_text())
     except (OSError, ValueError):
         return False
+    return current_evidence(record, nodes, endpoints, port)
+
+
+def current_evidence(record, nodes, endpoints, port):
+    """Compare a specific historical GPU run to the observations on both live nodes."""
     if not isinstance(record, dict) or record.get("fingerprint") != fingerprint(nodes, endpoints, port):
         return False
     ranks = record.get("ranks")
@@ -105,3 +110,4 @@ def record_qualification(nodes, endpoints, port, results):
     finally:
         if filename:
             os.unlink(filename)
+    return record
