@@ -114,9 +114,8 @@ class Account:
             raise ValueError("An interrupted user activation is recorded. Run userland rollback.")
         if ownership in ("private", "external"):
             raise ValueError(
-                "An existing Home Manager profile needs its private declaration. "
-                "Import the current account modules into your private configuration, then run "
-                "sparkwerx userland plan /path/to/private-flake#profile. Use that same reference with apply."
+                "An existing Home Manager profile is active. Use its explicit private flake reference "
+                "or run the shared baseline on a fresh account."
             )
 
     @contextlib.contextmanager
@@ -288,7 +287,7 @@ def prepare_nix(account):
     os.environ["USER"] = account.username
 
 
-def release_ref():
+def release_source():
     root = Path(__file__).resolve().parents[2]
     packaged = root / "release-source"
     if packaged.is_symlink():
@@ -299,6 +298,10 @@ def release_ref():
         source = root
     if not all((source / name).is_file() for name in ("flake.nix", "flake.lock")):
         raise ValueError("The SparkWerx release needs its matching flake.nix and flake.lock.")
+    return source
+
+
+def release_ref(source):
     if (source / ".git").exists():
         return "git+" + source.as_uri()
     return "path:" + str(source)
@@ -307,8 +310,9 @@ def release_ref():
 def build_generation(account, configuration, root):
     cmd = [*NIX, "build", "--no-update-lock-file", "--out-link", str(root)]
     if configuration is None:
-        cmd += ["--file", str(Path(__file__).with_name("local-profile.nix")),
-                "--argstr", "releaseRef", release_ref(), "--argstr", "username", account.username,
+        source = release_source()
+        cmd += ["--file", str(source / "nix/userland/local-profile.nix"),
+                "--argstr", "releaseRef", release_ref(source), "--argstr", "username", account.username,
                 "--argstr", "homeDirectory", str(account.home)]
     else:
         cmd.append(config_ref(configuration) + ".activationPackage")

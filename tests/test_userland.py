@@ -18,11 +18,13 @@ class UserGenerationTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.account = object.__new__(userland.Account)
+        self.account.username = "profile-user"
         self.account.home = self.root / "home"
         self.account.home.mkdir()
         self.account.profiles = self.root / "profiles"
         self.account.profiles.mkdir()
         self.account.selector = self.account.profiles / "home-manager"
+        self.account.other_selectors = [self.account.selector, self.root / "alternate-home-manager"]
         self.account.default = self.account.profiles / "profile"
         self.account.state = self.root / "state"
         self.account.state.mkdir()
@@ -82,3 +84,49 @@ class UserGenerationTest(unittest.TestCase):
         self.account.selector.symlink_to(self.gen)
         with self.assertRaisesRegex(ValueError, "differs from"):
             self.account.snapshot(str(self.gen))
+
+    def test_default_arguments_and_status_never_call_nix(self):
+        with patch.object(userland, "run_profile") as run:
+            self.assertEqual(userland.main(["apply"]), 0)
+            self.assertIsNone(run.call_args.args[0].configuration)
+        with patch.object(userland, "Account", return_value=self.account), \
+             patch.object(userland.subprocess, "run", side_effect=AssertionError), \
+             patch.object(userland.subprocess, "check_output", side_effect=AssertionError):
+            self.assertEqual(userland.main(["status", "--json"]), 0)
+
+    def test_only_own_baseline_can_be_updated_without_private_reference(self):
+        self.account.require_baseline_scope()
+        self.account.current.symlink_to(self.gen)
+        self.account.selector.symlink_to(self.gen)
+        for kind, record in (
+            ("external", None),
+            ("private", {"candidate": str(self.gen)}),
+            ("private", {"candidate": str(self.gen), "selection": "private"}),
+            ("external", {"candidate": "/other", "selection": "baseline"}),
+        ):
+            if record is not None:
+                userland.write_receipt(self.account.retained, record)
+            self.assertEqual(self.account.ownership(), kind)
+            with self.assertRaisesRegex(ValueError, "existing Home Manager profile"):
+                self.account.require_baseline_scope()
+        userland.write_receipt(self.account.retained, {"candidate": str(self.gen), "selection": "baseline"})
+        self.account.require_baseline_scope()
+        self.account.other_selectors[-1].symlink_to(self.gen)
+        self.assertEqual(self.account.ownership(), "external")
+        self.account.pending.write_text("{}")
+        self.assertEqual(self.account.ownership(), "pending")
+
+    def test_old_profile_without_xdg_gcroot_is_protected(self):
+        self.account.other_selectors[-1].symlink_to(self.gen)
+        with self.assertRaisesRegex(ValueError, "existing Home Manager profile"):
+            self.account.require_baseline_scope()
+
+    def test_default_build_passes_account_values_as_command_arguments(self):
+        root = self.root / "build-result"
+        root.symlink_to(self.gen)
+        with patch.object(userland, "release_source", return_value=Path("/release")), \
+             patch.object(userland.subprocess, "run") as run:
+            self.assertEqual(userland.build_generation(self.account, None, root), str(self.gen))
+        args = run.call_args.args[0]
+        self.assertEqual(args[-9:], ["--argstr", "releaseRef", "path:/release", "--argstr", "username",
+                                     self.account.username, "--argstr", "homeDirectory", str(self.account.home)])
