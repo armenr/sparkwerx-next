@@ -42,7 +42,8 @@ class QualificationTests(unittest.TestCase):
             with open(os.environ["QUAL_CALLS"], "a") as log:
                 print(json.dumps([sys.argv[2], rank, job["linklocal"]]), file=log)
             if job.get("probe_roce"):
-                print(json.dumps({"result": {"roce_versions": [1, 2]}}))
+                survey = None if os.environ.get("QUAL_FAULT") == "malformed-survey" else {"roce_versions": [1, 2]}
+                print(json.dumps({"result": survey}))
                 sys.exit(0)
             record = {"rank": rank, "verified_elements": 1048576, "bytes": 4194304,
                       "gpu": ("a" if rank == 0 else "b") * 64, "cuda_runtime": 13000,
@@ -110,7 +111,7 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual([r["rank"] for r in received], [0, 1])
 
     def test_pair_rejects_invalid_transport_counter_identity_or_gpu_result(self):
-        for fault in ("socket", "counters", "tiny", "no-send", "wrong-version", "duplicate", "wrong-result", "mixed-version", "bad-gid"):
+        for fault in ("socket", "counters", "tiny", "no-send", "wrong-version", "duplicate", "wrong-result", "mixed-version", "bad-gid", "malformed-survey"):
             with self.subTest(fault=fault), patch.dict(os.environ, QUAL_FAULT=fault):
                 received = []
                 code, report = self.invoke(self.peers, self.endpoints, received.extend)
@@ -164,6 +165,23 @@ class QualificationTests(unittest.TestCase):
             (self.root / "rdmaA/ports/1/gid_attrs/ndevs/0").write_text("another")
             with self.assertRaisesRegex(qualify_rank.QualificationError, "no common usable"):
                 qualify_rank.linklocal_profiles(interfaces)
+
+    def test_numbered_and_unnumbered_ranks_use_the_factory_memlock_profile(self):
+        mappings = [("net0", "hca0"), ("net1", "hca1")]
+        for linklocal in (False, True):
+            with self.subTest(linklocal=linklocal), patch.dict(os.environ, {}, clear=True), \
+                    patch.object(qualify_rank, "linklocal_profiles", return_value={1: 7}), \
+                    patch.object(qualify_rank, "Path", return_value=self.root), tempfile.TemporaryFile() as debug:
+                version, index = qualify_rank.configure_transport(
+                    {"linklocal": linklocal, "roce_versions": [1, 2]}, mappings, debug)
+                self.assertEqual((version, index), (1, 7) if linklocal else (2, None))
+                self.assertEqual(os.environ["NCCL_NET"], "IB")
+                self.assertEqual(os.environ["NCCL_BUFFSIZE"], "262144")
+                self.assertEqual(os.environ["NCCL_PROTO"], "Simple")
+                self.assertEqual(os.environ["NCCL_MIN_CTAS"], "2")
+                self.assertEqual(os.environ["NCCL_MAX_CTAS"], "2")
+                self.assertEqual(os.environ["NCCL_IB_HCA"], "=hca0:1,hca1:1")
+                self.assertEqual(os.environ["NCCL_SOCKET_IFNAME"], "=tailscale0" if linklocal else "=net0")
 
     def test_native_failure_reports_only_fixed_actionable_warning_categories(self):
         error = qualify_rank.NativeError("ncclAllReduce", 2)

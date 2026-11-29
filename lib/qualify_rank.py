@@ -232,8 +232,7 @@ def cuda_version(lib, symbol):
     return value.value
 
 
-def all_reduce(cuda, source, output, request, mappings, debug):
-    installed = Path.home() / ".local/share/sparkwerx/current/lib/libnccl.so.2"
+def configure_transport(request, mappings, debug):
     os.environ.update(NCCL_NET="IB", NCCL_NET_PLUGIN="none", NCCL_IB_DISABLE="0", NCCL_IB_HCA="=" + ",".join(p[1] + ":1" for p in mappings),
                       NCCL_SOCKET_IFNAME="=" + mappings[0][0], NCCL_SOCKET_FAMILY="AF_INET",
                       NCCL_IB_ADDR_FAMILY="AF_INET", NCCL_DEBUG="INFO", NCCL_DEBUG_SUBSYS="INIT,NET",
@@ -252,17 +251,23 @@ def all_reduce(cuda, source, output, request, mappings, debug):
             raise QualificationError("Tailscale interface unavailable for management rendezvous")
         os.environ.update(NCCL_SOCKET_IFNAME="=tailscale0", NCCL_IB_GID_INDEX=str(gid_index),
                           NCCL_IB_ADDR_FAMILY="AF_INET6", NCCL_OOB_NET_ENABLE="0")
-        # This workload runs in factory SSH sessions with an 8 MiB memlock
-        # limit. Keep NCCL transport buffers bounded for the life of this rank.
-        os.environ.update(NCCL_MAX_NCHANNELS="2", NCCL_MIN_NCHANNELS="2",
-                          NCCL_MAX_CTAS="2", NCCL_MIN_CTAS="2", NCCL_PROTO="Simple",
-                          NCCL_BUFFSIZE="262144", NCCL_P2P_NET_CHUNKSIZE="32768",
-                          NCCL_LL_BUFFSIZE="131072", NCCL_LL128_BUFFSIZE="524288")
     else:
         os.environ.pop("NCCL_IB_GID_INDEX", None)
+    # This workload runs in factory SSH sessions with an 8 MiB memlock
+    # limit. Keep NCCL transport buffers bounded for the life of this rank.
+    os.environ.update(NCCL_MAX_NCHANNELS="2", NCCL_MIN_NCHANNELS="2",
+                      NCCL_MAX_CTAS="2", NCCL_MIN_CTAS="2", NCCL_PROTO="Simple",
+                      NCCL_BUFFSIZE="262144", NCCL_P2P_NET_CHUNKSIZE="32768",
+                      NCCL_LL_BUFFSIZE="131072", NCCL_LL128_BUFFSIZE="524288")
     os.environ["NCCL_IB_ROCE_VERSION_NUM"] = str(version_roce)
     # A user-provided fixed rendezvous address would override our private unique ID.
     os.environ.pop("NCCL_COMM_ID", None)
+    return version_roce, gid_index
+
+
+def all_reduce(cuda, source, output, request, mappings, debug):
+    version_roce, gid_index = configure_transport(request, mappings, debug)
+    installed = Path.home() / ".local/share/sparkwerx/current/lib/libnccl.so.2"
     if not installed.is_file():
         raise QualificationError("managed NCCL missing. Apply the pinned user environment first")
     nccl = library("managed NCCL", [installed])

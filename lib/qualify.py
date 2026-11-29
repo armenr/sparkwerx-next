@@ -113,7 +113,8 @@ def run(peers, endpoints):
             ready, _, _ = select.select([probe.stdout], [], [], max(0, deadline - time.monotonic()))
             if not ready:
                 raise CheckFailed("timed out inspecting the sibling RoCE GID profiles")
-            versions = receive(probe.stdout, 1).get("result", {}).get("roce_versions")
+            survey = receive(probe.stdout, 1).get("result")
+            versions = survey.get("roce_versions") if isinstance(survey, dict) else None
             if (not isinstance(versions, list) or not versions or len(versions) > 2
                     or any(type(v) is not int or v not in (1, 2) for v in versions)
                     or probe.wait(timeout=max(0, deadline - time.monotonic()))):
