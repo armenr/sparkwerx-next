@@ -184,6 +184,7 @@ def join_pair(first_peer, join_peer, action, program, bundle, proposed=None):
     except RuntimeError:
         if direct:
             assisted_hint(first_peer, port)
+            return 1
         raise
     joining = proposed if proposed is not None else setup_state.request(join_peer, "read", gpu=joining_node["gpu_digest"])
     validate_members(first, joining, first_node["gpu_digest"], joining_node["gpu_digest"])
@@ -304,6 +305,8 @@ def run(args):
     if args.action == "plan":
         if role == "join":
             return join_pair(proposed["peer"], LOCAL, "plan", program, bundle, proposed) or int(overall == "insufficient")
+        if role == "first" and overall == "no-change":
+            handoff(saved)
         return int(overall == "insufficient")
     if args.action is None:
         if role == "join":

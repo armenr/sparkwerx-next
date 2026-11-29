@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import getpass
 import json
 import os
+import platform
 import pwd
 import re
 import subprocess
@@ -15,6 +16,7 @@ from .transport import LOCAL
 from .fabric_auth import read_passwords, run_root
 from .fabric_ports import selected_paths, link_state
 from .fabric_profile import current_evidence, prior_evidence, record_qualification
+from .inspect_spark import read
 
 
 PROBE = Path(__file__).with_name("inspect_spark.py")
@@ -22,6 +24,16 @@ PROBE = Path(__file__).with_name("inspect_spark.py")
 
 ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 LABEL = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
+
+
+def spark_model(model):
+    return re.sub(r"[ _-]", "", model or "").lower() == "nvidiadgxspark"
+
+
+def on_local_spark():
+    if platform.system() != "Linux" or platform.machine() != "aarch64":
+        return False
+    return spark_model(read("/sys/class/dmi/id/product_name") or read("/proc/device-tree/model"))
 
 
 def dns_name(value):
@@ -56,7 +68,7 @@ def observe(peer, facts, error):
         issues.append("requested Unix account could not be confirmed")
     if not hostname:
         issues.append("OS hostname unavailable")
-    if architecture != "aarch64" or re.sub(r"[ _-]", "", model or "").lower() != "nvidiadgxspark":
+    if architecture != "aarch64" or not spark_model(model):
         issues.append("ARM64 DGX Spark hardware could not be confirmed")
     if not gpu or not re.search(r"\bGB10\b", gpu, re.I):
         issues.append("working GB10 GPU could not be confirmed")

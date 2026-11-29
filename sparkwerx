@@ -5,6 +5,7 @@ import argparse
 from pathlib import Path
 import sys
 
+from lib import commission
 from lib.commission import ACCOUNT, PROBE, dns_name, handle_pair, handle_standalone, inspect_nodes
 
 
@@ -64,6 +65,14 @@ def main():
     qualify = commands.add_parser("qualify", help="verify the local GPU or direct two-node GPU data path")
     qualify.set_defaults(action="qualify")
     add_targets(qualify)
+    if len(sys.argv) == 1 and not commission.on_local_spark():
+        print("SparkWerx fleet administration")
+        print("  ./sparkwerx onboard --plan USER@SPARK [USER@SECOND]")
+        print("  ./sparkwerx onboard --apply USER@SPARK [USER@SECOND]")
+        print("  ./sparkwerx qualify USER@SPARK [USER@SECOND]")
+        print("  ./sparkwerx cluster join --plan USER@FIRST USER@JOINING-SPARK")
+        print("For a local standalone, first-member or join setup, run ./sparkwerx setup on the Spark.")
+        return 0
     args = parser.parse_args(sys.argv[1:] or ["setup"])
     if args.command == "setup" or getattr(args, "assisted", False):
         try:
