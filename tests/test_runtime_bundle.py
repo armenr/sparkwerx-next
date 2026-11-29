@@ -85,7 +85,7 @@ class RuntimeBundleTests(unittest.TestCase):
             for path in facts["interfaces"]:
                 path["carrier"] = path["qsfp_port"] == 0
             return facts, None
-        self.enterContext(patch.dict(self.main.__globals__, inspect=inspect))
+        self.enterContext(patch.object(transport, "inspect", side_effect=inspect))
         self.qualify = self.enterContext(patch.object(qualify, "qualify", return_value=0))
 
     def write_manifest(self):
