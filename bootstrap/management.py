@@ -235,7 +235,10 @@ r = subprocess.run(['/opt/sparkwerx-tailscale/tailscale', 'status', '--json', '-
 s = json.loads(r.stdout)['Self']
 print(json.dumps([pwd.getpwuid(os.getuid()).pw_name, s['DNSName'], s['ID']]))
 """
-    result = subprocess.run(["tailscale", "ssh", f"{account}@{host}", "python3 -"],
+    # This recovery zipapp also runs standalone, outside the operator checkout.
+    managed = BASE / "tailscale"
+    cli = str(managed) if managed.is_file() and os.access(managed, os.X_OK) else "tailscale"
+    result = subprocess.run([cli, "ssh", f"{account}@{host}", "python3 -"],
                             input=worker, capture_output=True, text=True, timeout=45)
     if result.returncode:
         raise ValueError("Tailscale SSH or the remote identity check failed. Check access and device approval.")

@@ -143,7 +143,12 @@ class BootstrapTests(unittest.TestCase):
             return subprocess.CompletedProcess([], 0, json.dumps([account, dns, stable]))
         self.commands.side_effect = None
         self.commands.return_value = result()
+        managed = self.base / "tailscale"
+        managed.parent.mkdir(parents=True, exist_ok=True)
+        managed.write_bytes(b"fixture")
+        managed.chmod(0o755)
         m.verify_handoff("ada@spark.example.test", "fixture-id")
+        self.assertEqual(self.commands.call_args.args[0][0], str(managed))
         for reported in (result(account="root"), result(stable="prior-id"), result(dns="spark-1.example.test.")):
             self.commands.return_value = reported
             with self.assertRaisesRegex(ValueError, "differs"):

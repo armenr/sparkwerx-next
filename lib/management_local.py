@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from bootstrap import management as bootstrap
+from .tailscale_cli import tailscale_cli as locate_tailscale
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,10 +26,7 @@ def release_source():
 
 def tailscale_cli():
     """Return the pinned local CLI when installed, or the existing installation's CLI."""
-    installed = bootstrap.BASE / "tailscale"
-    if installed.is_file() and os.access(installed, os.X_OK):
-        return str(installed)
-    return shutil.which("tailscale") or shutil.which("tailscale", path=bootstrap.PATH)
+    return locate_tailscale(bootstrap.BASE / "tailscale", bootstrap.PATH)
 
 
 def query(cli, *args):
