@@ -49,3 +49,11 @@ Both ranks completed eight 4 MiB all-reduces over RoCE v1 at GID index 0. Each r
 | 1 | 36,012,936 | 36,012,860 |
 
 The subsequent read-only plan selected the same bundle and reversed the two destinations. It reported `Configuration plan: no-change` and `Qualification record for this boot and setup: present`. This run qualifies workstation deployment to an existing pair. Fresh on-box setup remains a separate hardware qualification. [Runtime bundle procedure](cluster-onboarding.md#select-a-portable-nccl-runtime)
+
+## On-box preview on the existing fleet
+
+Both ordinary accounts cloned revision `1ddb1b6` into temporary directories on their own Sparks and ran `./sparkwerx setup --plan`. The pilot previewed the first-member role and the sibling previewed standalone. Both plans recognized their GPU runtimes and returned zero runtime changes. Factory firmware discovery identified NVIDIA Founders Edition hardware, an active AC supply and three cached update offers per node. [Firmware evidence](firmware.md)
+
+The full baseline plans returned `insufficient`. The sibling had no Nix installation and its system manager reported `starting` while graphics and firmware services were running. The pilot retained a legacy Nix installer receipt with different planner settings. On both Sparks Tailscale SSH started a child of the active daemon in a separate login session scope. Earlier service inspection treated this child as a separate daemon. These findings came from read-only plans before local role activation.
+
+Graphics preflight confirmed the factory NVIDIA userspace on both Sparks. The pilot's earlier headless setting left GDM inactive. The sibling's active GDM runtime policy disabled Wayland. Both retained the native Ubuntu on Xorg entry and the executables needed for the guarded greeter trial. A successful physical login requires its own observation. [Local sessions and fallback](local-sessions.md)
