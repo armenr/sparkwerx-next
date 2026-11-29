@@ -42,10 +42,13 @@ class ExistingFabricTests(unittest.TestCase):
         self.enter_or_clean(patch.dict(os.environ, XDG_STATE_HOME=state.name))
         self.nodes = nodes()
         self.rows = [node["interfaces"] for node in self.nodes]
+        self.gids = {peer: str(index) * 64 for index, peer in enumerate(PEERS)}
+        self.survey = Mock(side_effect=lambda peers, _paths: [self.gids[peer] for peer in peers])
         self.results = [
             {"rank": index, "gpu": n["gpu_digest"], "verified_elements": 10, "bytes": 40, "iterations": 2,
              "transport": "NET/IB", "roce_tx_rx_bytes": {"roce0": [64, 64], "roce1": [64, 64]},
-             "nccl_version": 123, "seconds": 0.1, "roce_version": 1, "gid_index": index}
+             "nccl_version": 123, "seconds": 0.1, "roce_version": 1, "gid_index": index,
+             "gid_fingerprint": self.gids[n["peer"]]}
             for index, n in enumerate(self.nodes)
         ]
         self.configure = Mock(return_value=0)
@@ -54,7 +57,7 @@ class ExistingFabricTests(unittest.TestCase):
         self.enter_or_clean(patch.dict(sys.modules, {
             "lib.standalone": types.SimpleNamespace(configure=self.configure,
                                                    inspect_environment=self.inspect_environment),
-            "lib.qualify": types.SimpleNamespace(qualify=self.qualify),
+            "lib.qualify": types.SimpleNamespace(qualify=self.qualify, survey_gid_fingerprints=self.survey),
         }))
 
     def enter_or_clean(self, context):
@@ -78,6 +81,7 @@ class ExistingFabricTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("record for this boot and setup: absent", report)
         self.assertEqual(self.qualify.call_count, 0)
+        self.survey.assert_not_called()
         self.assertEqual(self.inspect_environment.call_count, 2)
         self.configure.assert_not_called()
         self.assertEqual(self.invoke("apply")[0], 0)
@@ -92,8 +96,37 @@ class ExistingFabricTests(unittest.TestCase):
         self.assertIn("record for this boot and setup: absent", self.invoke("plan")[1])
         self.inspect_environment.return_value = ("no-change", "a" * 64)
         self.invoke("plan")
+        self.survey.reset_mock()
         self.nodes[0]["boot_digest"] = "e" * 64
         self.assertFalse(prior_evidence(self.nodes, self.rows, 0))
+        self.survey.assert_not_called()
+
+    def test_same_boot_gid_drift_and_unavailable_survey_invalidate_plan(self):
+        self.assertEqual(self.invoke("apply")[0], 0)
+        receipt = evidence_path(self.nodes, 0)
+        original = receipt.read_bytes()
+        self.assertIn("record for this boot and setup: present", self.invoke("plan")[1])
+        self.gids[PEERS[1]] = "e" * 64
+        for unavailable in (False, True):
+            with self.subTest(unavailable=unavailable):
+                if unavailable:
+                    self.survey.side_effect = None
+                    self.survey.return_value = None
+                code, report = self.invoke("plan")
+                self.assertEqual(code, 0)
+                self.assertIn("Configuration plan: no-change", report)
+                self.assertIn("record for this boot and setup: absent", report)
+                self.assertEqual(receipt.read_bytes(), original)
+        self.qualify.assert_called_once()
+
+    def test_legacy_gid_receipt_needs_new_qualification(self):
+        self.assertEqual(self.invoke("apply")[0], 0)
+        receipt = evidence_path(self.nodes, 0)
+        old = json.loads(receipt.read_text())
+        del old["ranks"][0]["gid_fingerprint"]
+        receipt.write_text(json.dumps(old))
+        self.assertIn("record for this boot and setup: absent", self.invoke("plan")[1])
+        self.survey.assert_not_called()
 
     def test_failed_qualification_never_writes_a_receipt(self):
         self.qualify.side_effect = None

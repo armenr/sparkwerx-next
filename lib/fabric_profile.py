@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 
 
@@ -38,15 +39,33 @@ def fingerprint(nodes, endpoints, port):
 def prior_evidence(nodes, endpoints, port):
     try:
         record = json.loads(evidence_path(nodes, port).read_text())
-        if isinstance(record, dict) and record.get("fingerprint") == fingerprint(nodes, endpoints, port):
-            return valid_gid_evidence(record.get("ranks"), endpoints)
     except (OSError, ValueError):
-        pass
-    return False
+        return False
+    if not isinstance(record, dict) or record.get("fingerprint") != fingerprint(nodes, endpoints, port):
+        return False
+    ranks = record.get("ranks")
+    if not valid_gid_evidence(ranks, endpoints):
+        return False
+
+    # GID assignments can change without a reboot or a change of IPv4 configuration.
+    # Match by physical GPU so the operator can reverse the two SSH destinations.
+    from .qualify import survey_gid_fingerprints
+    peers = [node["peer"] for node in nodes]
+    observed = survey_gid_fingerprints(peers, endpoints)
+    if observed is None or len(observed) != len(nodes):
+        return False
+    current = {node["gpu_digest"]: digest for node, digest in zip(nodes, observed)}
+    return all(current.get(rank["gpu"]) == rank["gid_fingerprint"] for rank in ranks)
 
 
 def valid_gid_evidence(ranks, endpoints):
     if not isinstance(ranks, list) or len(ranks) != 2 or not all(isinstance(r, dict) for r in ranks):
+        return False
+    for rank in ranks:
+        if not all(isinstance(rank.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", rank[key])
+                   for key in ("gpu", "gid_fingerprint")):
+            return False
+    if ranks[0]["gpu"] == ranks[1]["gpu"]:
         return False
     unnumbered = all(path.get("ipv4") == [] for paths in endpoints for path in paths)
     versions = [r.get("roce_version") for r in ranks]
@@ -67,9 +86,9 @@ def record_qualification(nodes, endpoints, port, results):
     record = {
         "profile": "existing-fabric", "qualified_at": datetime.now(timezone.utc).isoformat(),
         "fingerprint": fingerprint(nodes, endpoints, port),
-        "ranks": [{k: r[k] for k in ("rank", "verified_elements", "bytes", "iterations", "transport",
-                                     "roce_tx_rx_bytes", "nccl_version", "seconds",
-                                     "roce_version", "gid_index")} for r in results],
+        "ranks": [{k: r[k] for k in ("rank", "gpu", "gid_fingerprint", "verified_elements", "bytes",
+                                     "iterations", "transport", "roce_tx_rx_bytes", "nccl_version",
+                                     "seconds", "roce_version", "gid_index")} for r in results],
     }
     dest = evidence_path(nodes, port)
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
