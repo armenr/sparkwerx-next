@@ -133,10 +133,11 @@ def bridge(
         )
         return str(path)
 
-    external = [
-        icd("gbm", "libnvidia-egl-gbm.so.1"),
-        icd("wayland", "libnvidia-egl-wayland.so.1"),
-    ]
+    external = []
+    for platform in ("gbm", "wayland", "xcb", "xlib"):
+        library = f"libnvidia-egl-{platform}.so.1"
+        if library in files:
+            external.append(icd(platform, library))
     # The Vulkan ICD's api_version and other vendor metadata come from Ubuntu.
     # Preserve them and use the exact validated GLX library inside this bridge.
     vk = json.loads(vulkan_icd.read_text())
@@ -149,6 +150,7 @@ def bridge(
     (directory / "vulkan.json").write_text(json.dumps(vk))
     return {
         "LD_LIBRARY_PATH": str(directory),
+        "GBM_BACKEND": "nvidia-drm",
         "GBM_BACKENDS_PATH": str(directory),
         "__EGL_VENDOR_LIBRARY_FILENAMES": icd("egl", "libEGL_nvidia.so.0"),
         "__EGL_EXTERNAL_PLATFORM_CONFIG_FILENAMES": ":".join(external),

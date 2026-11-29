@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,12 +35,23 @@ class RuntimeTest(unittest.TestCase):
                     "libnvidia-allocator.so.1",
                     "libnvidia-egl-wayland.so.1",
                     "libnvidia-egl-gbm.so.1",
+                    "libnvidia-egl-xcb.so.1",
                 )
             }
             tools = {key: str(root / key) for key in ("libgbm.so.1", "libdrm.so.2")}
             directory = root / "session"
             env = graphics.bridge(directory, libs, tools, vulkan_icd=icd)
             self.assertEqual(env["LD_LIBRARY_PATH"], str(directory))
+            self.assertEqual(env["GBM_BACKEND"], "nvidia-drm")
+            self.assertEqual(
+                [
+                    Path(path).stem
+                    for path in env["__EGL_EXTERNAL_PLATFORM_CONFIG_FILENAMES"].split(
+                        ":"
+                    )
+                ],
+                ["gbm", "wayland", "xcb"],
+            )
             self.assertEqual(
                 (directory / "nvidia-drm_gbm.so").readlink(),
                 libs["libnvidia-allocator.so.1"],
@@ -53,6 +65,39 @@ class RuntimeTest(unittest.TestCase):
                 },
             )
             self.assertNotIn("/usr/lib", env["LD_LIBRARY_PATH"])
+
+    def test_unreadable_modeset_is_distinct_from_disabled(self):
+        with patch.object(Path, "read_text", side_effect=PermissionError):
+            self.assertIsNone(graphics.modeset())
+        for value, expected in (("Y\n", True), ("N\n", False), ("", None)):
+            with patch.object(Path, "read_text", return_value=value):
+                self.assertIs(graphics.modeset(), expected)
+
+    def test_logout_reaps_the_backend_even_if_socket_path_is_reused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "wayland-1"
+            pidfile = Path(tmp) / "pid"
+            # The watcher compares filesystem identities. Keep a link to the
+            # former entry so inode replacement is deterministic on all hosts.
+            path.touch()
+            (Path(tmp) / "former-entry").hardlink_to(path)
+            program = (
+                "import os, pathlib, sys, time\n"
+                "path = pathlib.Path(sys.argv[1]); path.unlink()\n"
+                "path.touch()\n"
+                "pathlib.Path(sys.argv[2]).write_text(str(os.getpid()))\n"
+                "time.sleep(30)"
+            )
+            self.assertEqual(
+                runtime.managed_child(
+                    [sys.executable, "-c", program, str(path), str(pidfile)],
+                    os.environ.copy(),
+                    socket_path=path,
+                ),
+                0,
+            )
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pidfile.read_text()), 0)
 
     def test_portal_handles_native_compositor_desktop_case(self):
         for value, kind in (
@@ -99,3 +144,26 @@ class RuntimeTest(unittest.TestCase):
         ):
             self.assertEqual(cli.main(["preflight"]), 1)
         self.assertFalse(json.loads(out.getvalue())["ready"])
+
+    def test_probe_recognizes_factory_smbios_and_device_tree_models(self):
+        with (
+            patch("sessions.cli.platform.machine", return_value="aarch64"),
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(Path, "exists", return_value=True),
+            patch.object(graphics, "modeset", return_value=None),
+            patch.object(graphics, "gpu"),
+            patch.object(graphics, "driver_files"),
+            patch("sessions.cli.subprocess.run"),
+        ):
+            for model in (
+                "NVIDIA_DGX_Spark\n",
+                "NVIDIA DGX Spark\0",
+                "nvidia-dgx-spark",
+            ):
+                with (
+                    self.subTest(model=model),
+                    patch.object(Path, "read_text", return_value=model),
+                ):
+                    self.assertTrue(cli.preflight()["ready"])
+            with patch.object(Path, "read_text", return_value="NVIDIA_DGX_H100"):
+                self.assertFalse(cli.preflight()["ready"])

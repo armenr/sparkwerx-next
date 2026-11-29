@@ -3,6 +3,7 @@
 import argparse
 import json
 import platform
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -20,10 +21,8 @@ def preflight():
         or not model.exists()
     ):
         return {"ready": False, "findings": ["run preflight on the ARM64 DGX OS host"]}
-    model_name = (
-        model.read_text().strip("\0\n\r\t ").lower().replace(" ", "").replace("-", "")
-    )
-    if model_name != "nvidiadgxspark":
+    model_name = model.read_text().strip("\0\n\r\t ")
+    if not re.fullmatch(r"nvidia[ _-]*dgx[ _-]*spark", model_name, flags=re.IGNORECASE):
         findings.append("host model was not recognized as NVIDIA DGX Spark")
     for path, finding in (
         ("/etc/pam.d/login", "Ubuntu login PAM policy is missing"),

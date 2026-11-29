@@ -100,6 +100,15 @@ runCommand "sparkwerx-local-sessions"
     ${python3}/bin/python3 -I -B -c "import sys; sys.path.insert(0, '$share/sparkwerx'); from sessions import runtime; assert callable(runtime.entry)"
     make_entry sparkwerx-session-start start
     make_entry sparkwerx-session-verify verify
+    # Start Ubuntu's terminal with the factory graphics loader. The compositor
+    # and its native Nix clients use a private, generation-specific driver path.
+    cat >"$out/bin/sparkwerx-terminal" <<EOF
+    #!${pkgs.runtimeShell}
+    unset LD_LIBRARY_PATH GBM_BACKEND GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES \\
+      __EGL_EXTERNAL_PLATFORM_CONFIG_FILENAMES VK_DRIVER_FILES
+    exec /usr/bin/x-terminal-emulator "\$@"
+    EOF
+    chmod 0555 "$out/bin/sparkwerx-terminal"
     for kind in hyprland noctalia; do
       if [ "$kind" = hyprland ]; then title='Hyprland (SparkWerx)'; desktop=Hyprland; else title='Noctalia (Umbriel)'; desktop=Umbriel; fi
       bin="sparkwerx-session-$kind"
@@ -136,7 +145,7 @@ runCommand "sparkwerx-local-sessions"
       fi
     done
     substitute ${hyprland}/share/hypr/hyprland.lua "$config/hyprland.lua" \
-      --replace-fail 'local terminal    = "kitty"' 'local terminal    = "/usr/bin/x-terminal-emulator"' \
+      --replace-fail 'local terminal    = "kitty"' "local terminal    = \"$out/bin/sparkwerx-terminal\"" \
       --replace-fail 'local fileManager = "dolphin"' 'local fileManager = "${files}/bin/luciole"' \
       --replace-fail 'local menu        = "hyprlauncher"' 'local menu        = "${shell}/bin/noctalia msg panel-toggle launcher"'
     cat >>"$config/hyprland.lua" <<EOF
@@ -144,8 +153,8 @@ runCommand "sparkwerx-local-sessions"
     EOF
     substitute ${compositor}/share/umbriel/config.toml "$config/umbriel.toml" \
       --replace-fail '# autostart = ["noctalia", "kitty"]' "autostart = [\"$out/bin/sparkwerx-session-start\"]" \
-      --replace-fail 'action = "spawn kitty"' 'action = "spawn /usr/bin/x-terminal-emulator"' \
-      --replace-fail '[keybinds]' $'[keybinds]\n"Mod+E" = "spawn ${files}/bin/luciole"'
+      --replace-fail 'action = "spawn kitty"' "action = \"spawn $out/bin/sparkwerx-terminal\"" \
+      --replace-fail $'\n[keybinds]\n' $'\n[keybinds]\n"Mod+E" = "spawn ${files}/bin/luciole"\n'
     export HOME="$TMPDIR/home" XDG_RUNTIME_DIR="$TMPDIR/runtime"
     mkdir -pm700 "$HOME" "$XDG_RUNTIME_DIR"
     ${hyprland}/bin/Hyprland --verify-config -c "$config/hyprland.lua" > parser.log 2>&1
