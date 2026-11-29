@@ -36,3 +36,16 @@ At revision `528c313`, the Mac ran `nix run . -- onboard --apply` with both dest
 The flake's subsequent reversed-order plan verified both venvs, reported zero configuration changes and found a qualification receipt for the current boot. These short measurements describe the commissioning workload on the observed fabric configurations.
 
 A later run in the same boot at revision `70a3b84` selected RoCE v1 at index 0. It again verified both ranks and both hardware paths, completing eight reductions in 3.136 ms on the slower rank. This revision binds each rank's receipt to a digest of its eligible GID mappings. The reversed-order plan reread those mappings and reported a current receipt and zero changes.
+
+## One portable NCCL build on both Sparks
+
+At revision `36126fa`, the workstation ran the public `./sparkwerx onboard --apply --runtime-bundle DIR` command against both physical Sparks using the existing fabric. Both Sparks installed NCCL 2.32.7. Each `libnccl.so.2` matched the selected bundle's library SHA-256, `bd7688f7042ce0938fc3a67d41678e0e37e27365a8ac0fdd2ae9608373669956`.
+
+Both ranks completed eight 4 MiB all-reduces over RoCE v1 at GID index 0. Each rank verified all 1,048,576 float results and reported two send channels and two receive channels over `NET/IB`. Both physical HCAs carried traffic. The table sums their byte-counter increases on each rank.
+
+| Rank | Transmitted bytes | Received bytes |
+| --- | ---: | ---: |
+| 0 | 36,012,860 | 36,012,932 |
+| 1 | 36,012,936 | 36,012,860 |
+
+The subsequent read-only plan selected the same bundle and reversed the two destinations. It reported `Configuration plan: no-change` and `Qualification record for this boot and setup: present`. This run qualifies workstation deployment to an existing pair. Fresh on-box setup remains a separate hardware qualification. [Runtime bundle procedure](cluster-onboarding.md#select-a-portable-nccl-runtime)
