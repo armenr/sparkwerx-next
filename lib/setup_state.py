@@ -395,11 +395,19 @@ def save_intent(gpu, role, cluster=None, name=None, peer=None, port=None, expect
         return state
 
 
-def _readiness(gpu, cluster, ready, boot=None, environment=None, scope=None):
+def _readiness(gpu, cluster, ready, boot=None, environment=None, scope=None, *, retain_current=False):
     with _locked():
         state, pending = _read_record()
         _require(state is not None and state["gpu"] == gpu and state["cluster"] ==
                  (_cluster_id(cluster) if cluster is not None else None), "Local GPU identity or cluster changed.")
+        if retain_current:
+            # Compare under the state lock. A concurrent fleet acceptance can change
+            # the evidence after the wizard inspected the active runtime.
+            if (state["ready"] and _digest_ok(boot) and _digest_ok(environment)
+                    and (boot, environment) == (state["boot"], state["environment"])):
+                ready, scope = True, "cluster-only"
+            else:
+                boot, environment = None, None
         update = dict(state, ready=ready, ready_scope=scope)
         if not ready or boot is not None or environment is not None:
             update.update(boot=boot, environment=environment)
@@ -410,9 +418,9 @@ def _readiness(gpu, cluster, ready, boot=None, environment=None, scope=None):
         return update
 
 
-def begin_apply(gpu, cluster):
-    """Invalidate previous readiness before attempting local environment changes."""
-    return _readiness(gpu, cluster, False)
+def begin_apply(gpu, cluster, *, verified_boot=None, verified_environment=None):
+    """Keep at most the cluster scope when its previously verified evidence is still current."""
+    return _readiness(gpu, cluster, False, verified_boot, verified_environment, retain_current=True)
 
 
 def mark_ready(gpu, cluster, boot=None, environment=None, scope="full"):

@@ -46,9 +46,16 @@ def plan(role, *, cluster_only=False):
     return "changes" if "changes" in statuses else "no-change"
 
 
-def apply(role, *, cluster_only=False):
-    if cluster_only:
+def apply(role, *, cluster_only=False, invalidate_readiness=None):
+    def observe_management():
         status = management_status(management_local.inspect())
+        if status != "no-change" and invalidate_readiness is not None:
+            invalidate_readiness()
+        return status
+
+    # Observe cluster health even if an unrelated account-file check will refuse.
+    status = observe_management()
+    if cluster_only:
         if status == "no-change":
             return 0
         if status != "changes" or userland.ensure_nix():
@@ -57,12 +64,16 @@ def apply(role, *, cluster_only=False):
 
     from . import setup_firmware, setup_sessions
 
-    # Detect account or management conflicts before installing the runtime.
-    if userland.plan() == "insufficient" or management_status(management_local.inspect()) == "insufficient":
+    if userland.plan() == "insufficient" or status not in ("changes", "no-change"):
         return 1
     if userland.ensure_nix():
         return 1
-    if management_status(management_local.apply()) != "no-change":
+    # Nix installation may have taken time. If management now needs repair,
+    # revoke readiness before invoking the provider that can change enrollment.
+    status = observe_management()
+    if status == "changes":
+        status = management_status(management_local.apply())
+    if status != "no-change":
         return 1
     # Make the management handoff and firmware checks available before the
     # longer native application and graphical-session builds.

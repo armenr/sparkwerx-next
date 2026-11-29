@@ -12,6 +12,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import UUID
@@ -81,6 +82,9 @@ class SetupTests(unittest.TestCase):
         self.ready_runtimes = set()
         self.runtime_fingerprints = {FIRST: "f" * 64, JOIN: "f" * 64}
         self.provider_roles = set()
+        self.actual_providers = False
+        self.management = {"status": "no-change", "ownership": "existing", "message": "verified"}
+        self.management_repair = None
         self.store = self.root / "store"
         self.package = self.store / ("0" * 32 + "-nccl-portable")
         self.nix = self.root / "nix"
@@ -187,7 +191,7 @@ class SetupTests(unittest.TestCase):
             return "no-change", self.runtime_fingerprints[endpoint]
         return "changes", None
 
-    def apply_provider(self, role, *, cluster_only=False):
+    def apply_provider(self, role, *, cluster_only=False, invalidate_readiness=None):
         self.events.append(("cluster-provider" if cluster_only else "provider", role))
         if not cluster_only:
             self.provider_roles.add((self.local, role))
@@ -241,10 +245,35 @@ class SetupTests(unittest.TestCase):
         stack.enter_context(patch("lib.standalone.configure", side_effect=self.configure))
         stack.enter_context(patch("lib.qualify.qualify", side_effect=self.qualify))
         stack.enter_context(patch("lib.qualify.survey_gid_fingerprints", side_effect=self.survey_gids))
-        stack.enter_context(patch("lib.setup_providers.plan", side_effect=self.provider_plan))
-        stack.enter_context(patch("lib.setup_providers.apply", side_effect=self.apply_provider))
+        if self.actual_providers:
+            self.patch_provider_system_calls(stack)
+        else:
+            stack.enter_context(patch("lib.setup_providers.plan", side_effect=self.provider_plan))
+            stack.enter_context(patch("lib.setup_providers.apply", side_effect=self.apply_provider))
         stack.enter_context(patch("lib.setup_providers.local_destination", return_value=self.local))
         stack.enter_context(patch("lib.setup_state.request", side_effect=self.state_request))
+
+    def patch_provider_system_calls(self, stack):
+        # Use the actual provider plan, Account ownership and launcher collision checks.
+        # Substitute only the OS login and host providers that would install software.
+        from nix.userland import manage
+        account = SimpleNamespace(pw_name=self.local.split("@")[0], pw_dir=str(self.homes[self.local]))
+        stack.enter_context(patch.dict(os.environ, NIX_STATE_DIR=str(self.root / "nix-state")))
+        stack.enter_context(patch.object(manage, "pwd", SimpleNamespace(getpwuid=lambda uid: account)))
+        stack.enter_context(patch("lib.management_local.inspect", side_effect=lambda: self.management.copy()))
+        stack.enter_context(patch("lib.management_local.apply", side_effect=self.repair_management))
+        for provider in ("lib.setup_firmware", "lib.desktop_policy", "lib.setup_sessions"):
+            stack.enter_context(patch(provider + ".plan", return_value="changes"))
+        for provider in ("lib.setup_firmware", "nix.userland.provider", "lib.desktop_policy", "lib.setup_sessions"):
+            stack.enter_context(patch(provider + ".apply", side_effect=lambda p=provider: self.provider_step(p)))
+
+    def provider_step(self, provider):
+        self.events.append(("apply-step", provider))
+        return 0
+
+    def repair_management(self):
+        self.events.append(("repair-management", self.state(self.local)["ready"]))
+        return self.management_repair.copy()
 
     def membership(self, authorized_peer=None):
         from lib.setup import membership_observation
@@ -314,6 +343,146 @@ class SetupTests(unittest.TestCase):
     def assisted(self, action):
         self.local = FLEET
         return self.run_cli("cluster", "join", f"--{action}", FIRST, JOIN)
+
+    def ready_cluster_pair(self):
+        scope = ("--cluster-only", "--runtime-bundle", str(self.package))
+        code, output = self.run_cli("setup", "--apply", "--role", "first", *scope)
+        self.assertEqual(code, 0, output)
+        first = self.state(FIRST)
+        self.local = JOIN
+        code, output = self.run_cli("setup", "--apply", "--role", "join", "--cluster", first["cluster"],
+                                    "--peer", FIRST, *scope)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.state(FIRST)["proof"], self.state(JOIN)["proof"])
+        self.assertEqual([self.state(p)["ready_scope"] for p in (FIRST, JOIN)], ["cluster-only"] * 2)
+        self.assert_pair_plan("no-change")
+        self.local = FIRST
+
+    def assert_pair_plan(self, expected):
+        code, output = self.assisted("plan")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Join plan: " + expected, output)
+        return output
+
+    def occupy_launcher(self):
+        path = self.homes[FIRST] / ".local/share/applications/chatgpt.desktop"
+        path.parent.mkdir(parents=True)
+        path.write_text("[Desktop Entry]\nName=Existing installation\n")
+        return path
+
+    def test_unrelated_launcher_refusal_preserves_both_records_and_full_retry_proves_scope(self):
+        self.ready_cluster_pair()
+        self.actual_providers = True
+        launcher = self.occupy_launcher()
+        before = {peer: self.state(peer) for peer in (FIRST, JOIN)}
+        receipts = {peer: snapshot(self.homes[peer] / "state") for peer in before}
+        self.events.clear()
+        code, output = self.run_cli("setup", "--apply")
+        self.assertNotEqual(code, 0)
+        self.assertIn("An existing account file occupies .local/share/applications/chatgpt.desktop", output)
+        self.assertIn("Local setup plan: insufficient", output)
+        self.assertFalse(any(row[0] in ("apply-step", "ensure-nix", "repair-management", "runtime", "qualify")
+                             for row in self.events))
+        self.assertEqual({peer: snapshot(self.homes[peer] / "state") for peer in before}, receipts)
+        self.assert_pair_plan("no-change")
+        self.assertEqual({peer: self.state(peer) for peer in before}, before)
+
+        self.local = FIRST
+        launcher.rename(launcher.with_suffix(".previous"))
+        code, output = self.run_cli("setup", "--apply")
+        self.assertEqual(code, 0, output)
+        self.assertIn(("apply-step", "nix.userland.provider"), self.events)
+        self.assertIn(("qualify", (LOCAL,)), self.events)
+        self.assertEqual(self.state(FIRST), {**before[FIRST], "ready_scope": "full"})
+        self.assertEqual(snapshot(self.homes[JOIN] / "state"), receipts[JOIN])
+        self.assert_pair_plan("no-change")
+
+    def test_candidate_bundle_change_is_distinct_from_installed_runtime_drift_at_refusal(self):
+        self.ready_cluster_pair()
+        self.actual_providers = True
+        self.occupy_launcher()
+        before = self.state(FIRST)
+        other = self.root / "different-output"
+        self.make_bundle(other, b"new candidate")
+        code, output = self.run_cli("setup", "--apply", "--runtime-bundle", str(other))
+        self.assertNotEqual(code, 0)
+        self.assertIn("An existing account file occupies", output)
+        self.assertEqual(self.state(FIRST), before)
+        self.assert_pair_plan("no-change")
+
+    def test_cluster_management_repair_revokes_readiness_before_attempt_and_needs_local_verification(self):
+        self.ready_cluster_pair()
+        self.actual_providers = True
+        sibling = self.state(JOIN)
+        self.management.update(status="changes", message="repair required")
+        self.management_repair = dict(self.management, status="insufficient", message="enrollment failed")
+        code, output = self.run_cli("setup", "--apply")
+        self.assertNotEqual(code, 0, output)
+        self.assertIn(("repair-management", False), self.events)
+        self.assertFalse(self.state(FIRST)["ready"])
+        self.assertEqual(self.state(JOIN), sibling)
+        self.management.update(status="no-change", message="restored")
+        code, output = self.assisted("plan")
+        self.assertNotEqual(code, 0, output)
+        self.assertNotIn("Join plan: no-change", output)
+        self.local = FIRST
+        code, output = self.run_cli("setup", "--cluster-only", "--apply")
+        self.assertEqual(code, 0, output)
+        self.assertTrue(self.state(FIRST)["ready"])
+        self.assert_pair_plan("no-change")
+
+    def test_failed_joiner_gpu_check_cannot_reuse_the_previous_collective_as_ready(self):
+        self.ready_cluster_pair()
+        before = self.state(FIRST)
+        self.local = JOIN
+        self.fail_gpu = True
+        code, output = self.run_cli("setup", "--apply")
+        self.assertNotEqual(code, 0, output)
+        self.assertFalse(self.state(JOIN)["ready"])
+        self.assertEqual(self.state(JOIN)["proof"], before["proof"])
+        self.assertEqual(self.state(FIRST), before)
+        self.assert_pair_plan("changes")
+        self.fail_gpu = False
+        # A workstation collective cannot substitute for an unready local role.
+        code, output = self.assisted("apply")
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("local management and GPU checks", output)
+        self.local = JOIN
+        code, output = self.run_cli("setup", "--apply")
+        self.assertEqual(code, 0, output)
+        self.assertTrue(self.state(JOIN)["ready"])
+        self.assert_pair_plan("no-change")
+
+    def test_stale_boot_or_installed_runtime_during_refusal_requires_new_local_and_pair_proof(self):
+        self.ready_cluster_pair()
+        self.actual_providers = True
+        self.occupy_launcher()
+        for fact in ("boot", "runtime"):
+            with self.subTest(drift=fact):
+                self.local = FIRST
+                first, joining = self.state(FIRST), self.state(JOIN)
+                if fact == "boot":
+                    self.facts[FIRST]["boot_digest"] = "d" * 64
+                else:
+                    self.runtime_fingerprints[FIRST] = "c" * 64
+                code, output = self.run_cli("setup", "--apply")
+                self.assertNotEqual(code, 0)
+                self.assertIn("An existing account file occupies", output)
+                self.assertFalse(self.state(FIRST)["ready"])
+                self.assertEqual(self.state(FIRST)["proof"], first["proof"])
+                self.assertEqual(self.state(JOIN), joining)
+                code, output = self.assisted("plan")
+                self.assertNotEqual(code, 0, output)
+                self.local = FIRST
+                code, output = self.run_cli("setup", "--cluster-only", "--apply")
+                self.assertEqual(code, 0, output)
+                self.assertTrue(self.state(FIRST)["ready"])
+                self.assert_pair_plan("changes")
+                code, output = self.assisted("apply")
+                self.assertEqual(code, 0, output)
+                self.assertNotEqual(self.state(FIRST)["proof"], first["proof"])
+                self.assertEqual(self.state(FIRST)["proof"], self.state(JOIN)["proof"])
+                self.assert_pair_plan("no-change")
 
     def test_factory_plan_uses_offline_selection_and_apply_retains_exact_output_through_both_members(self):
         self.artifact_visible = False

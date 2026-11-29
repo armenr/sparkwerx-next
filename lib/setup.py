@@ -216,7 +216,9 @@ def join_pair(first_peer, join_peer, action, program, bundle=None, proposed=None
     rc = commission.handle_pair(peers, nodes, port, action, program, False, True, bundle, outcome, receipt or {})
     if action == "plan":
         config = outcome.get("configuration", "insufficient")
-        if config == "no-change" and (changed_login or not (receipt and outcome.get("current_proof"))):
+        current_members = local_ready(first_node, first) and local_ready(joining_node, joining)
+        settled = current_members and receipt and outcome.get("current_proof")
+        if config == "no-change" and (changed_login or not settled):
             config = "changes"
         print("Join plan:", config)
         return rc or int(config == "insufficient")
@@ -368,10 +370,19 @@ def apply_local(node, fields, proposed, contact, program, runtime, *, cluster_on
     role = proposed["role"]
     fields["cluster"] = proposed["cluster"]
     previous = setup_state.save_intent(node["gpu_digest"], **fields)
-    setup_state.begin_apply(node["gpu_digest"], proposed["cluster"])
-    if setup_providers.apply(role, cluster_only=cluster_only):
+    begin = partial(setup_state.begin_apply, node["gpu_digest"], proposed["cluster"])
+    installed_environment = None
+    if previous["ready"] and previous.get("boot") == node["boot_digest"]:
+        # The requested full bundle can differ from the already-qualified venv.
+        # Check the installed runtime independently before retaining its evidence.
+        from .standalone import ADOPT_VERIFIED
+        if commission.inspect_environments([node], ADOPT_VERIFIED):
+            installed_environment = node["release_fingerprint"]
+    begin(verified_boot=node["boot_digest"], verified_environment=installed_environment)
+    if setup_providers.apply(role, cluster_only=cluster_only, invalidate_readiness=begin):
         print("Local setup incomplete. Rerun setup after completing the reported provider step.")
         return 1
+    begin()  # The next stage can replace NCCL and must prove local GPU readiness again.
     bundle = runtime.for_peer(LOCAL, apply=True)
     if commission.handle_standalone(node, "apply", bundle):
         return 1

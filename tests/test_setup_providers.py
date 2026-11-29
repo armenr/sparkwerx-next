@@ -27,8 +27,8 @@ class SetupBaselineTests(unittest.TestCase):
                 prefix = "lib." if module.startswith("setup_") else "lib.setup_providers."
                 stack.enter_context(patch(prefix + name, side_effect=record(function + "/" + module, result)))
             self.assertEqual(providers.apply("join"), 1)
-        self.assertEqual(calls, ["plan/userland", "inspect/management_local", "ensure_nix/userland",
-                                 "apply/management_local", "apply/setup_firmware", "apply/userland",
+        self.assertEqual(calls, ["inspect/management_local", "plan/userland", "ensure_nix/userland",
+                                 "inspect/management_local", "apply/setup_firmware", "apply/userland",
                                  "apply/desktop_policy"])
 
     def test_incomplete_management_never_activates_the_account(self):
