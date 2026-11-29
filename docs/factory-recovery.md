@@ -15,6 +15,8 @@ Before the first physical run, identify the SparkWerx source revision and what c
 1. Get a disposable USB drive with at least 16 GB, a display, and a keyboard that plugs directly into the Spark. Use the official [DGX Spark recovery download](https://www.nvidia.com/en-us/drivers/dgx-spark-recovery-software/). On November 29 NVIDIA listed archive version **1.155.49**, dated October 21, 2026, at 5.9 GB. Record the archive version and a local SHA-256; when NVIDIA supplies an expected digest, compare it. Archive and DGX OS version numbers are different.
 2. Extract the downloaded `.tar.gz` on the Mac. Run the included `CreateUSBKeyMacOS.sh` with administrator privileges as instructed. Check the selected USB device by name and capacity before confirming. Creating the key erases that USB drive. Label the finished media with its image version. [Media creation instructions](https://docs.nvidia.com/dgx/dgx-spark/system-recovery.html)
 
+The staged Founders Edition 1.155.49 download for this rehearsal was 6,372,258,034 bytes. Its locally computed SHA-256 was `43ba19088676550a76c1a25cd9aa25cbb01cbd6bab572b0d8b391a8b6f4b5de7`. All 255 files listed in the archive's NVIDIA `checksum.txt` matched after extraction. This records the media used for comparison on rejoin. [Official download](https://www.nvidia.com/en-us/drivers/dgx-spark-recovery-software/)
+
 ## Restore the selected Spark
 
 1. Disconnect external storage from the target Spark. Attach the display and wired USB keyboard and insert the recovery USB. For the pair rehearsal, disconnect the direct link from the target until the wiring checkpoint.

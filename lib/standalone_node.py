@@ -41,6 +41,9 @@ def prerequisites():
         raise RuntimeError("This release requires an ARM64 DGX Spark.")
     if sys.version_info < (3, 12):
         raise RuntimeError("This installer requires the DGX OS Python 3.12 runtime.")
+
+
+def build_prerequisites():
     compiler = CUDA / "bin" / "nvcc"
     if not compiler.is_file() or not shutil.which("make") or not shutil.which("g++"):
         raise RuntimeError("The factory CUDA toolkit, make or C++ compiler is unavailable.")
@@ -116,6 +119,8 @@ def build(env, work, log):
 def configure(mode):
     prerequisites()
     fingerprint = verified_fingerprint(current_release())
+    if fingerprint is None:
+        build_prerequisites()
     if mode == "status":
         print(json.dumps({"status": "no-change" if fingerprint else "changes",
                           "fingerprint": fingerprint}))

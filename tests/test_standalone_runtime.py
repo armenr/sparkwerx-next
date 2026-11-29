@@ -18,6 +18,7 @@ class StandaloneRuntimeTests(unittest.TestCase):
         self.base = Path(workspace.name).resolve() / "sparkwerx"
         self.enterContext(patch.object(node, "BASE", self.base))
         self.enterContext(patch.object(node, "prerequisites"))
+        self.build_prereqs = self.enterContext(patch.object(node, "build_prerequisites"))
         self.enterContext(patch.object(node, "check_runtime"))
 
     @staticmethod
@@ -46,6 +47,13 @@ class StandaloneRuntimeTests(unittest.TestCase):
             self.assertIn("changes: none", self.run_mode("apply"))
             self.assertEqual(node.current_release(), current)
             self.assertEqual(build.call_count, 1)
+
+    def test_verified_release_remains_usable_without_a_compiler(self):
+        with patch.object(node, "build", side_effect=self.build):
+            self.run_mode("apply")
+        self.build_prereqs.side_effect = RuntimeError("Compiler unavailable")
+        self.assertEqual(json.loads(self.run_mode("status"))["status"], "no-change")
+        self.assertIn("changes: none", self.run_mode("apply"))
 
     def test_failed_repair_preserves_previous_release(self):
         with patch.object(node, "build", side_effect=self.build):
