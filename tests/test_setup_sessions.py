@@ -26,9 +26,10 @@ class SetupSessionTests(unittest.TestCase):
         }))
         self.host = self.enterContext(patch.object(setup.register, "Host")).return_value
         self.manager = self.enterContext(patch.object(setup.register, "Registration")).return_value
-        self.manager.public_status.return_value = {
-            "status": "unregistered", "findings": [], "gdm": {"observedWaylandBlockers": []}
-        }
+        self.gdm = {"activeState": "active", "observedWaylandBlockers": [],
+                    "nvidiaDrmModeset": "Y", "xwaylandExecutable": True}
+        self.gdm["sessionRoute"] = setup.register.session_route(self.gdm)
+        self.manager.public_status.return_value = {"status": "unregistered", "findings": [], "gdm": self.gdm}
         self.greeter_package = self.enterContext(patch.object(setup.greeter, "Host")).return_value.package
         self.select = self.enterContext(patch.object(setup.setup_artifacts, "selected", return_value=self.export))
         self.live_roots = {}
@@ -54,7 +55,7 @@ class SetupSessionTests(unittest.TestCase):
 
     def report(self, action):
         return {"action": action, "candidate": str(self.export), "currentVerified": action == "unchanged",
-                "current": str(self.export) if action == "unchanged" else None, "findings": []}
+                "current": str(self.export) if action == "unchanged" else None, "findings": [], "gdm": self.gdm}
 
     def test_plan_uses_exact_output_and_never_realizes_or_elevates(self):
         for action, expected in (("register", "changes"), ("reconcile", "changes"), ("unchanged", "no-change")):
@@ -112,11 +113,58 @@ class SetupSessionTests(unittest.TestCase):
 
     def test_ready_registration_skips_operator_build_and_sudo(self):
         self.manager.public_plan.return_value = self.report("unchanged")
-        self.manager.public_status.return_value["gdm"]["observedWaylandBlockers"] = ["gdm-custom-config-disables-wayland"]
         self.assertEqual(setup.apply(), 0)
         self.build.assert_called_once_with("local-sessions")
         self.sudo.assert_not_called()
-        self.assertIn("gdm-custom-config-disables-wayland", self.output.getvalue())
+        self.assertIn("At GDM, check for Hyprland (SparkWerx) and Noctalia (Umbriel)", self.output.getvalue())
+        self.assertIn("stock Ubuntu GNOME login", self.output.getvalue())
+        self.assertNotIn("greeter apply --bundle", self.output.getvalue())
+
+    def test_inactive_gdm_after_registration_routes_to_factory_recovery(self):
+        inactive = dict(self.gdm, activeState="inactive")
+        inactive["sessionRoute"] = setup.register.session_route(inactive)
+        recovered = dict(self.report("unchanged"), gdm=inactive)
+        self.manager.public_plan.side_effect = [self.report("register"), recovered]
+        self.assertEqual(setup.apply(), 0)
+        out = self.output.getvalue()
+        self.assertIn("GDM reports inactive", out)
+        self.assertIn("Restore factory graphical boot", out)
+        self.assertIn("Verify a stock Ubuntu GNOME login and logout", out)
+        self.assertIn("./sparkwerx sessions status", out)
+        self.assertNotIn("At GDM, check for Hyprland", out)
+        self.assertNotIn("greeter apply --bundle", out)
+
+    def test_active_gdm_with_runtime_blocker_offers_guarded_trial_and_xorg_recovery(self):
+        self.gdm.update(gdm3RuntimeConfig={"waylandEnable": "false"},
+                        observedWaylandBlockers=["gdm3-runtime-config-disables-wayland"])
+        self.gdm["sessionRoute"] = setup.register.session_route(self.gdm)
+        self.manager.public_plan.return_value = self.report("unchanged")
+        self.assertEqual(setup.apply(), 0)
+        out = self.output.getvalue()
+        self.assertIn("gdm3-runtime-config-disables-wayland", out)
+        self.assertIn("verify a stock GNOME login through GDM", out)
+        self.assertIn("separate administrative connection", out)
+        self.assertIn(f'greeter apply --bundle {self.greeter} --console-ready', out)
+        self.assertIn('"$operator" sessions greeter status', out)
+        self.assertIn("At Noctalia Greeter, test Hyprland (SparkWerx) and Noctalia (Umbriel)", out)
+        self.assertIn("plan finds Ubuntu on Xorg and its native Xorg tools", out)
+        self.assertIn("distinct Ubuntu on Xorg", out)
+        self.assertIn('echo "$XDG_SESSION_TYPE" prints x11', out)
+        self.assertIn('"$operator" sessions greeter rollback', out)
+        self.assertIn('confirm --session-id "$session_id" --desktop-visible', out)
+        self.assertNotIn("At GDM, check for Hyprland", out)
+        self.sudo.assert_not_called()
+
+    def test_unknown_or_unmet_wayland_prerequisites_offer_inspection(self):
+        for action in ("resolve-wayland-prerequisites", "inspect-gdm", "unexpected-future-route"):
+            with self.subTest(action=action):
+                self.gdm.update(sessionRoute={"action": action, "reasons": []})
+                self.manager.public_plan.return_value = self.report("unchanged")
+                self.assertEqual(setup.apply(), 0)
+        out = self.output.getvalue()
+        self.assertIn("./sparkwerx sessions preflight", out)
+        self.assertNotIn("greeter apply --bundle", out)
+        self.assertNotIn("At GDM, check for Hyprland", out)
 
     def test_missing_greeter_or_blocked_candidate_cannot_register(self):
         self.manager.public_plan.return_value = dict(self.report("blocked"), findings=[
