@@ -1053,9 +1053,15 @@ def main(argv=None):
                 "schemaVersion": 1,
                 "status": "unverified",
                 "current": None,
+                "expectedCurrent": None,
                 "currentVerified": False,
+                "previous": None,
+                "rollbackAvailable": False,
+                "retained": [],
                 "findings": findings,
+                **publication_paths(),
                 "factoryEntries": [],
+                "gdm": {"activeState": "unknown", "liveMenuVerified": False},
             }
             if options.action == "plan":
                 result.update(action="blocked", candidate=None, gcRoot=None)

@@ -311,6 +311,23 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn('"status": "unregistered"', output.getvalue())
         self.assertFalse(self.host.present(register.STATE))
 
+    def test_unsupported_host_returns_inspectable_json_with_unknown_gdm(self):
+        with (
+            patch.object(register, "Host", return_value=self.host),
+            patch.object(
+                self.host,
+                "platform",
+                side_effect=register.RegistrationError("not Ubuntu"),
+            ),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(register.main(["plan", str(self.bundle_a)]), 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["status"], "unverified")
+        self.assertEqual(result["action"], "blocked")
+        self.assertEqual(result["gdm"]["activeState"], "unknown")
+        self.assertEqual(result["findings"][0]["code"], "platform-unverified")
+
     def test_unprivileged_plan_reports_preflight_and_then_exact_registered_rerun(self):
         def plan():
             with (
