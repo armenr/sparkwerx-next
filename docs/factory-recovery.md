@@ -4,7 +4,7 @@ Use the NVIDIA Founders Edition recovery procedure to start from a vendor image 
 
 ## Choose the target
 
-**The first fleet rehearsal is pending. Recover the pilot only.** The pilot ran the older factory release in the physical baseline. Keep the sibling running as the reference. Obtain separate owner approval for the identified pilot before starting its physical recovery. The recorded cuBLAS and distributed NCCL results cover the existing pair, including an ordinary pilot reboot and installation of one pinned portable runtime on both machines. The USB restore, first-boot wizard and restoration of the cluster declarations on physical hardware are separate acceptance steps. [Pre-wipe evidence](qualification.md)
+**The pre-wipe pair passed. Factory recovery of the pilot requires separate owner approval.** At `d3b86cd`, the pilot completed standalone commissioning and became the first member. The sibling joined, and both nodes recorded the same GPU proof. The workstation saved the private handoff, membership evidence and exact runtime for recovery. Keep the sibling available while rehearsing the pilot's USB restore, first boot and rejoin. [Pre-wipe evidence](qualification.md#standalone-first-member-and-direct-join-from-the-public-checkout)
 
 Before wiping, keep the following on the management workstation or other private storage outside the pilot.
 

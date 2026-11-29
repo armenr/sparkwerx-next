@@ -57,3 +57,19 @@ Both ordinary accounts cloned revision `1ddb1b6` into temporary directories on t
 The full baseline plans returned `insufficient`. The sibling had no Nix installation and its system manager reported `starting` while graphics and firmware services were running. The pilot retained a legacy Nix installer receipt with different planner settings. On both Sparks Tailscale SSH started a child of the active daemon in a separate login session scope. Earlier service inspection treated this child as a separate daemon. These findings came from read-only plans before local role activation.
 
 Graphics preflight confirmed the factory NVIDIA userspace on both Sparks. The pilot's earlier headless setting left GDM inactive. The sibling's active GDM runtime policy disabled Wayland. Both retained the native Ubuntu on Xorg entry and the executables needed for the guarded greeter trial. A successful physical login requires its own observation. [Local sessions and fallback](local-sessions.md)
+
+## Standalone, first member and direct join from the public checkout
+
+On November 29, 2026, both ordinary accounts ran the wizard from public revision `d3b86cd20f194767774b07a766ee736e4e81d0a0`. The sibling's full factory plan completed and identified the software it would install. We used `--cluster-only` for the physical commissioning rehearsal to preserve the existing account environments, Tailscale enrollments and factory services.
+
+1. On the pilot, `setup --apply --cluster-only --role standalone` verified 1,048,576 local floats. The subsequent standalone plan reported zero changes.
+2. On the same pilot, `setup --apply --cluster-only --role first` verified the local GPU again and issued its cluster ID, hardware fingerprint, port 0 and assigned login. The joining Spark used that handoff directly.
+3. The joining Spark verified its own GPU, then ran eight 4 MiB reductions with the first member over the attached cable. Each rank verified all 1,048,576 values, negotiated RoCE v1 at local GID index 0 and reported two send and two receive NET/IB channels. Both HCAs carried traffic on both machines.
+4. The wizard wrote and reread matching membership evidence on both Sparks. The saved-role plan on the joining machine and the independently invoked workstation join plan both reported `Join plan: no-change`. The workstation used the first member's assigned login from the handoff and confirmed a current qualification record.
+
+| Direct join rank | Timed reductions | Transmitted bytes | Received bytes |
+| --- | ---: | ---: | ---: |
+| Joining Spark, rank 0 | 2.987 ms | 36,012,636 | 36,013,304 |
+| First Spark, rank 1 | 2.982 ms | 36,013,304 | 36,012,640 |
+
+The workstation retained both matching receipts, the private recovery handoff and a copy of the selected portable NCCL library verified against its SHA-256. This records the pre-wipe pair. Full application installation, physical desktop logins and rejoin after factory recovery have their own acceptance checks. [Recovery procedure](factory-recovery.md)
