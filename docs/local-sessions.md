@@ -7,7 +7,7 @@ Start from a factory Ubuntu installation with GNOME and GDM working on the attac
 On the Spark, from the reviewed checkout, build the operator and run the read-only preflight as the ordinary account.
 
 ```sh
-operator="$(nix build --no-link --print-out-paths .#sparkwerx)/bin/sparkwerx"
+operator="$(nix build .#sparkwerx --out-link result-session-operator --print-out-paths)/bin/sparkwerx"
 "$operator" sessions preflight
 "$operator" sessions status
 ```
@@ -17,11 +17,9 @@ The preflight checks the GB10 DRM device pair, the factory driver userspace, Ubu
 ```sh
 bundle="$(nix build --no-link --print-out-paths .#local-sessions)"
 "$operator" sessions plan "$bundle"
-sudo -H "$operator" sessions register "$bundle"
-"$operator" sessions status
 ```
 
-Both `status` and `plan` run as the ordinary account. On a clean installation the plan reports `register`. On a settled rerun it reports `unchanged`, and `currentVerified` identifies whether the exact Nix output and its public links match the recorded registration. Inspect `findings` on a blocked plan. An older registration with a private journal can report `reconcile` for its exact installed bundle.
+The full setup wizard already runs the registrar. For a separate session installation, a plan of `register` or `reconcile` can be applied with `sudo -H "$operator" sessions register "$bundle"`. Recheck `"$operator" sessions plan "$bundle"` as the ordinary account. Proceed to the console when `action` is `unchanged`, `currentVerified` is `true` and `current` matches the selected bundle. Inspect `findings` on a blocked plan. An older registration with a private journal can report `reconcile` for its exact installed bundle.
 
 Registration publishes the two `.desktop` entries to `/usr/share/wayland-sessions` and the corresponding per-desktop portal preferences, implementation descriptors and user D-Bus activation files. A single selected package link controls the version used by all entries. The bundle also pins its complete optional greeter under `share/sparkwerx/greeter-bundle`. GDM remains selected until a separate greeter trial. The registrar checks existing files before modifying them and keeps package generations rooted for active sessions and rollback. A collision identifies an existing owner for investigation. Preferences use the compositor-specific screen-sharing portal and Luciole's file chooser with Ubuntu GTK fallback. The host's GDM, GNOME and vendor portal configuration stay available.
 
@@ -36,17 +34,31 @@ Read `gdm.sessionRoute.action` in the plan or status before logging out.
 
 GDM can cache its session list in the current greeter process. If the route is `verify-at-gdm` and an entry is absent at a fresh login screen, inspect the effective policy and refresh GDM during a planned console maintenance window. Select Ubuntu again at GDM to return to GNOME.
 
-## Verify a login on the attached display
+## Attended console checks
 
-In Hyprland use **Super+Q** for the terminal, **Super+E** for Luciole and **Super+R** for the Noctalia launcher. In Umbriel use **Super+Return** for the terminal, **Super+E** for Luciole and **Super** for the launcher. The package uses the available Ubuntu `x-terminal-emulator` alternative.
-
-From a terminal inside the alternative session, run the operator from the checkout or the same immutable package.
+Start at the physical factory GDM screen. Choose the stock Ubuntu entry and sign in. Open Activities, a terminal and Files. In the separate administrative terminal on the same Spark identify the active physical login. Expect `Seat=seat0`, `Active=yes`, `Service=gdm-password` (or `gdm-autologin`) and the appropriate `Type`. Record whether the factory login is X11 or Wayland. Log out and observe the return to GDM.
 
 ```sh
-./sparkwerx sessions verify
+session_id="$(loginctl show-seat seat0 --property=ActiveSession --value)"
+loginctl show-session "$session_id" -p Seat -p Active -p Type -p Service
 ```
 
-Verification requires an active seat0 login, a compositor output matching a connected physical display, and a Wayland EGL client context reporting the factory NVIDIA GB10. It queries the live Noctalia IPC service, executes Luciole, and introspects the file chooser and screen-sharing portal interfaces. Complete the visible workflow too. Open and dismiss a file picker from a portal-aware app, request screen sharing, select the intended output, then lock and unlock the desktop. Log out and select Ubuntu again. Record each session choice and outcome separately. Portal interface activation on its own does not establish that a chooser was usable or a frame reached a client.
+Exercise **Hyprland (SparkWerx)** and **Noctalia (Umbriel)** separately. For `verify-at-gdm`, select each from the GDM session menu. For `offer-guarded-greetd`, use the reversible trials below. If GDM omits a choice, record which was missing and the reported route. A visible login through one manager qualifies that manager only.
+
+1. Open a terminal with **Super+Q** in Hyprland or **Super+Return** in Umbriel. From the release checkout run `./sparkwerx sessions verify`. Expect exit zero, the chosen desktop and `driverRenderer` containing NVIDIA GB10. This checks the physical connector, live Noctalia IPC and portal interfaces. Press **Super+E**, navigate in Luciole and open the checkout’s `README.md`.
+2. From the same desktop, run `xdg-open "$PWD/dev/console-portals/index.html"` in a Wayland browser. In the terminal start the two filters below. In the browser choose the checkout’s `README.md` and verify the page shows its filename. Click **Share a display**, select the attached monitor, move the Luciole window across it and watch that movement in the preview. Click **Stop sharing** and verify the browser releases the capture. The [local check page](../dev/console-portals/index.html) keeps the file and display on the Spark. If the browser restricts local-file access, serve **only** `dev/console-portals` with `python3 -m http.server 8765 --bind 127.0.0.1 --directory dev/console-portals`, open `http://127.0.0.1:8765` and stop the server after the check.
+3. Stop `dbus-monitor` with **Ctrl+C**. Match the destinations of `OpenFile` and `Start` to the Luciole and active compositor services respectively. `busctl --user list` shows their well-known and unique connection names. A fallback chooser, a tab-only share or a missing method keeps that operation open. Record only the backend and outcome.
+4. Run `noctalia msg session lock`. Observe the lock screen, unlock with the local account and return to the same open window. Save work, run `noctalia msg session logout` and observe the greeter. Repeat in the other desktop. [Pinned Noctalia session commands](https://github.com/noctalia-dev/noctalia/blob/a5444b9a2c2bc7c1aed5c59298a268e45de14055/docs/user/ipc/shell.mdx)
+
+```sh
+dbus-monitor --session --profile \
+  "type='method_call',interface='org.freedesktop.impl.portal.FileChooser',member='OpenFile'" \
+  "type='method_call',interface='org.freedesktop.impl.portal.ScreenCast',member='Start'"
+```
+
+Stop the monitor with **Ctrl+C**. Check the destinations of the two method calls. `OpenFile` should reach `org.freedesktop.impl.portal.desktop.luciole`. `Start` should reach the provider ending in `.hyprland` or `.umbriel` for the selected desktop. If the destination is a numeric bus name such as `:1.42`, match it to the provider’s connection in `busctl --user list`. A chooser or browser-tab preview with no corresponding backend request leaves that portal unverified. If the destination is a unique bus ID such as `:1.42`, match it in the connection column of `busctl --user list` while the provider is running. A native browser picker, an absent call or a static preview leaves the corresponding portal check open.
+
+For each alternate record the candidate revision, manager, desktop, GB10 verifier result, Luciole window, chooser provider/result, monitor preview, lock/unlock and logout. Record the stock GDM login before and after recovery separately. A timeout or an unobserved interaction is an incomplete trial.
 
 ## Update, recover or unregister
 
@@ -61,22 +73,38 @@ greeter="$(readlink -f "$bundle/share/sparkwerx/greeter-bundle")"
 "$operator" sessions greeter plan --bundle "$greeter"
 ```
 
-Save work, log out of all local user sessions, and run the reviewed trial from a separate administrative connection while the local console is available.
+Keep the physical attendee and the separate administrative connection on the same Spark. Before **each** trial, save work, log out of local desktops and leave the console at GDM. In the administrative terminal run
 
 ```sh
 sudo -H "$operator" sessions greeter apply --bundle "$greeter" --console-ready
 sudo -H "$operator" sessions greeter status
+systemctl list-timers --all 'sparkwerx-greeter-recover-*.timer'
 ```
 
-The trial has a ten-minute rollback guard and retains GDM as the boot selection until explicit confirmation. Use a fresh reversible trial for each session if needed. At the attached display choose Hyprland, authenticate, run `sessions verify` and exercise its visible controls. Repeat for Noctalia/Umbriel. For an Xorg-dependent Ubuntu desktop, choose the distinctly named **Ubuntu on Xorg** entry. The generic **Ubuntu** label can resolve to a Wayland entry in Noctalia Greeter. Check that the session shows the stock desktop, that a terminal reports `XDG_SESSION_TYPE=x11` and that logout returns to the greeter. If any trial fails, allow the guard to restore GDM or invoke rollback from the administrative connection. Verify the original stock GNOME login through GDM after rollback.
+The ten-minute timer starts before greetd takes the seat. GDM remains selected for boot throughout the trial. Allow a fresh window for each login. If time runs out, the guard may end the current session. Repeat its unfinished checks in a new trial after restoring GDM.
 
-Greetd support for GNOME is best effort upstream. A live console login is the acceptance test. If GDM explicitly disabled Wayland, retain the replacement manager only from a verified, visible **Ubuntu on Xorg** login. In its terminal note the logind session ID printed by `echo "$XDG_SESSION_ID"`. Supply that ID to the administrator for confirmation. The guard checks the authenticated user, local seat, Xorg socket and fresh GNOME shell before it accepts the acknowledgement. [Upstream greeter installation and verification](https://docs.noctalia.dev/greeter/installation/)
+| Trial | At the physical display | End of trial |
+| --- | --- | --- |
+| Each alternative hidden by GDM | Select the named Hyprland or Umbriel entry, sign in and complete the attended checks above. | After logout, observe Noctalia Greeter and run the rollback below. Start a new trial for the next entry. |
+| Stock Ubuntu through Noctalia Greeter | Select the distinct **Ubuntu on Xorg** entry when GDM disables Wayland. The generic **Ubuntu** entry can choose Wayland. Open a terminal and Files. Check that the active login reports `Service=sparkwerx-greetd` and `Type=x11` for the Xorg choice. | Log out and deliberately restore GDM even when everything succeeded. |
+| Return to the factory desktop | At the restored GDM screen, sign in again to stock GNOME. Verify the visible desktop and active GDM login service, then log out. | Keeping GDM as default completes the manager trial. |
+
+Use the rollback from the administrative terminal after a successful trial or when the console is unusable. If testing automatic expiry, leave an idle Noctalia Greeter, wait for the timer and check `status` for the restored GDM service. Record whether recovery was manual or automatic.
 
 ```sh
-sudo -H "$operator" sessions greeter confirm --session-id "$session_id" --desktop-visible
+sudo -H "$operator" sessions greeter rollback
+sudo -H "$operator" sessions greeter status
 ```
 
-Use `sudo -H "$operator" sessions greeter rollback` to restore the original GDM selector and service. Keep the console or separate administrative connection available and save graphical work before switching managers. Rollback leaves the locked greeter account and its appearance data available for another trial.
+**Optional retention.** After all three desktops and the return login through factory GDM pass, start one fresh trial. Sign in and stay at the visible desktop. On the Xorg-only route use **Ubuntu on Xorg**. The administrator obtains the current seat ID and confirms **before** logout or expiry. Confirmation checks this live login. The earlier attended results establish the rest of the release evidence. Ubuntu/GNOME under greetd remains best effort upstream. [Greeter installation and verification](https://docs.noctalia.dev/greeter/installation/)
+
+```sh
+session_id="$(loginctl show-seat seat0 --property=ActiveSession --value)"
+sudo -H "$operator" sessions greeter confirm --session-id "$session_id" --desktop-visible
+sudo -H "$operator" sessions greeter status
+```
+
+To return later from a confirmed greeter, first log out of local graphical sessions and run the same rollback command. The locked greeter account and its appearance data remain available for another trial.
 
 ## Package origins and verification
 

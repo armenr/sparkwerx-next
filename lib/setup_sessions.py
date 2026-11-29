@@ -101,16 +101,20 @@ def physical_handoff(gdm, package):
               "log out of all local user sessions before starting the guarded trial. Run")
         print(f'  sudo -H "$operator" sessions greeter apply --bundle {package} --console-ready')
         print('  sudo -H "$operator" sessions greeter status')
-        print("At Noctalia Greeter, test Hyprland (SparkWerx) and Noctalia (Umbriel) separately. "
-              "Run ./sparkwerx sessions verify in each desktop and test lock and unlock. "
-              "Use a fresh ten-minute trial for each login if needed.")
+        print("Use a fresh ten-minute trial for each login. At Noctalia Greeter, test Hyprland (SparkWerx) "
+              "and Noctalia (Umbriel) separately. Run ./sparkwerx sessions verify in each desktop, "
+              "exercise Files and both portals, then lock, unlock and log out. "
+              "Follow docs/local-sessions.md for the local portal check and the trial sequence.")
         print('Require the distinct Ubuntu on Xorg choice at Noctalia Greeter. Log in to the stock GNOME '
-              'desktop, check that echo "$XDG_SESSION_TYPE" prints x11, and verify logout. If that choice '
-              'is missing or any login fails, allow the guard to restore GDM or run')
+              'desktop, check that echo "$XDG_SESSION_TYPE" prints x11, and verify logout. '
+              'After every successful trial, log out and return to factory GDM with the recovery command. '
+              'If a login fails, the same command or the timer restores GDM. Run')
         print('  sudo -H "$operator" sessions greeter rollback')
-        print("Verify the stock GNOME login again after rollback. To retain Noctalia Greeter after all "
-              "three trials pass, use a visible Ubuntu on Xorg login in an active trial. Read its ID with "
-              'echo "$XDG_SESSION_ID", set session_id to that value in the administrative terminal, and run')
+        print("Verify the stock GNOME login again after rollback and log out. Keeping GDM finishes "
+              "the console procedure. To retain Noctalia Greeter after all three logins and factory "
+              "recovery pass, start a fresh trial, sign into Ubuntu on Xorg and stay signed in. "
+              "While that desktop is visible, run in the administrative terminal")
+        print('  session_id="$(loginctl show-seat seat0 --property=ActiveSession --value)"')
         print('  sudo -H "$operator" sessions greeter confirm --session-id "$session_id" --desktop-visible')
         return
     if action != "verify-at-gdm":
@@ -120,7 +124,8 @@ def physical_handoff(gdm, package):
     print("Save work and log out. At GDM, check for Hyprland (SparkWerx) and Noctalia (Umbriel) and "
           "test each available choice. From the release checkout in each desktop run ./sparkwerx sessions "
           "verify, test lock and unlock, then log out and verify the stock Ubuntu GNOME login.")
-    print("The optional Noctalia Greeter is installed. To preview its separate console trial, run "
+    print("Follow docs/local-sessions.md for the portal exercise and the explicit return to GDM. "
+          "The optional Noctalia Greeter is installed. To preview its separate console trial, run "
           f"./sparkwerx sessions greeter plan --bundle {package} from the checkout.")
 
 

@@ -150,8 +150,19 @@ class SetupSessionTests(unittest.TestCase):
         self.assertIn("plan finds Ubuntu on Xorg and its native Xorg tools", out)
         self.assertIn("distinct Ubuntu on Xorg", out)
         self.assertIn('echo "$XDG_SESSION_TYPE" prints x11', out)
-        self.assertIn('"$operator" sessions greeter rollback', out)
-        self.assertIn('confirm --session-id "$session_id" --desktop-visible', out)
+        sequence = [
+            "After every successful trial",
+            '"$operator" sessions greeter rollback',
+            "Verify the stock GNOME login again after rollback",
+            "start a fresh trial",
+            'session_id="$(loginctl show-seat seat0 --property=ActiveSession --value)"',
+            'confirm --session-id "$session_id" --desktop-visible',
+        ]
+        cursor = 0
+        for step in sequence:
+            position = out.find(step, cursor)
+            self.assertGreaterEqual(position, cursor, step)
+            cursor = position + len(step)
         self.assertNotIn("At GDM, check for Hyprland", out)
         self.sudo.assert_not_called()
 
