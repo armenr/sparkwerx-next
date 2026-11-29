@@ -1,6 +1,6 @@
 # Working on SparkWerx
 
-Start at [Current work](README.md#current-work) to recover the objective, stage and next action. The [delivery sequence](README.md#proposed-delivery-sequence) records the proposed qualification path. Verify dated evidence against the relevant release and machine before using it for a deployment.
+Start at [Current work](README.md#current-work) to recover the objective, stage and next action. The [delivery sequence](README.md#release-acceptance) records the proposed qualification path. Verify dated evidence against the relevant release and machine before using it for a deployment.
 
 Use the [deployment lifecycle](docs/delivery-proposal.md#deployment-lifecycle) when changing provisioning, Nix roles, fabric or recovery. Keep the per-node path usable on its own. Treat the pilot and sibling as fleet examples. Exercise the relevant transitions through the same entry point an operator uses.
 

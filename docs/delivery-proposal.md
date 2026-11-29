@@ -4,7 +4,7 @@
 
 ## Product milestones
 
-The [fleet delivery sequence](../README.md#proposed-delivery-sequence) orders the trials. Remote administration has qualified the existing pair. On-device onboarding needs its own acceptance. The surviving sibling is the recovery reference. Returning the modified pilot to factory graphical mode is an operational task, optional general migration work is secondary.
+The [fleet delivery sequence](../README.md#release-acceptance) orders the trials. Remote administration has qualified the existing pair. On-device onboarding needs its own acceptance. The surviving sibling is the recovery reference. Returning the modified pilot to factory graphical mode is an operational task, optional general migration work is secondary.
 
 ## Initial work package and historical findings
 

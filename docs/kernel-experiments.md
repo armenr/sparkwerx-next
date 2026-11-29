@@ -1,6 +1,6 @@
 # CachyOS and an experimental GB10 kernel
 
-Schedule the first fleet trial after automated pair commissioning, the pilot's successful factory recovery and rejoin, and a repeatable stock workload. Use the corresponding local or distributed workload result as the control. [Delivery sequence](../README.md#proposed-delivery-sequence)
+Schedule the first fleet trial after automated pair commissioning, the pilot's successful factory recovery and rejoin, and a repeatable stock workload. Use the corresponding local or distributed workload result as the control. [Delivery sequence](../README.md#release-acceptance)
 
 ## Feasibility on November 29, 2026
 

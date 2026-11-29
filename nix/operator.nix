@@ -1,4 +1,4 @@
-{ lib, stdenvNoCC, python3, releaseSource }:
+{ lib, stdenvNoCC, python3, makeWrapper, curl, gnupg, releaseSource }:
 
 stdenvNoCC.mkDerivation {
   name = "sparkwerx";
@@ -16,7 +16,7 @@ stdenvNoCC.mkDerivation {
       (lib.fileset.fileFilter (file: file.hasExt "py") ./userland)
     ];
   };
-  nativeBuildInputs = [ python3 ];
+  nativeBuildInputs = [ python3 makeWrapper ];
   dontBuild = true;
 
   installPhase = ''
@@ -26,6 +26,7 @@ stdenvNoCC.mkDerivation {
     ln -s ${releaseSource} "$out/share/sparkwerx/release-source"
     patchShebangs "$out/share/sparkwerx/sparkwerx"
     ln -s "$out/share/sparkwerx/sparkwerx" "$out/bin/sparkwerx"
+    wrapProgram "$out/bin/sparkwerx" --suffix PATH : ${lib.makeBinPath [ curl gnupg ]}
     runHook postInstall
   '';
 

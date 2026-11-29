@@ -32,9 +32,9 @@ The [consolidation record](docs/consolidation.md) covers the useful baseline and
 
 After cluster commissioning and the pilot recovery rehearsal, a repeatable stock workload can support comparisons with a CachyOS-style scheduler or a custom GB10 kernel. See the [kernel experiment and hardware evidence](docs/kernel-experiments.md).
 
-## Proposed ownership
+## What SparkWerx manages
 
-| Layer | Proposed owner and boundary |
+| Layer | Owner and boundary |
 | --- | --- |
 | Factory substrate | NVIDIA recovery image and supported OTA path own DGX OS, firmware, drivers, CUDA, Docker, Container Toolkit, and ConnectX support. Evaluate NVIDIA's first-boot cloud-init for the minimum needed to regain management after a wipe. |
 | Management access | Tailscale SSH over the ordinary management network. Inventory the actual local account and access policy per node. Preserve a console and recovery route while qualifying changes. |
@@ -44,14 +44,14 @@ After cluster commissioning and the pilot recovery rehearsal, a repeatable stock
 | Cluster networking | Use NVIDIA's two-Spark, single-cable ConnectX-7 Ethernet layout. Discover NICs and ports, preview the configuration, and use one owner per network setting. Keep management reachable during changes. |
 | Workloads | Qualify the cluster with a small distributed test before introducing a serving platform. Record exact ARM64 image digests, model revisions, launch settings, and storage when a workload is selected. |
 
-## Proposed delivery sequence
+## Release acceptance
 
 1. Exercise clone-on-DGX setup with factory Python and an ordinary account. Check firmware, provision Nix and the user environment, guide Tailscale enrollment, verify the GPU, and repeat for an empty plan.
 2. Start a first member without a sibling. From an additional member, identify the cluster, verify the direct cable and prove a two-rank NCCL all-reduce using numerical results, transport diagnostics and interface counters. Recheck remote fleet administration on the same release.
 3. Present the existing pair’s acceptance evidence. With explicit owner approval, factory-recover only the pilot, rejoin it to the surviving sibling and repeat the checks using the same release. [Factory recovery](docs/factory-recovery.md)
 4. Qualify the graphical sessions, applications, greeter recovery and firmware maintenance for v1. Headless streaming follows v1. Kernel and scheduler experiments follow repeatable stock workload measurements.
 
-## Onboarding for one or two nodes
+## Administering one or two nodes remotely
 
 Use one or two `USER@PEER` destinations with each command. The plan checks the requested Unix logins, hardware and pinned user environments. With two destinations it also identifies the two PCI paths behind the selected QSFP socket. Port 0, nearest the ordinary Ethernet jack, is the default at both ends.
 
@@ -66,13 +66,13 @@ The [operator guide](docs/cluster-onboarding.md) gives the commands, cable check
 
 Use NVIDIA's [Spark cabling guide](https://build.nvidia.com/spark/connect-multiple-sparks/cable-devices), [manual network setup](https://build.nvidia.com/spark/connect-multiple-sparks/advance), [NCCL playbook](https://build.nvidia.com/spark/nccl), [release notes](https://docs.nvidia.com/dgx/dgx-spark/release-notes.html) and [system recovery guide](https://docs.nvidia.com/dgx/dgx-spark/system-recovery.html).
 
-## Toolchain candidates
+## Dependency selection
 
 Apply the [upstream freshness and patch policy](docs/dependencies.md) at each selection, update review and release qualification. A deployment uses the accepted immutable pins.
 
 Use `nix run . -- audit` to compare release selections and tracked flake refs with their upstream publishers. Use `--offline` to inspect the checked-out pins or `--json` for automation. [Dependency policy](docs/dependencies.md)
 
-On November 29 the official [Nix download](https://nixos.org/download/) listed 2.36.0, the [NixOS installer](https://github.com/NixOS/nix-installer/releases/tag/2.35.4) listed 2.35.4, and [Tailscale](https://github.com/tailscale/tailscale/releases/tag/v1.104.7) listed 1.104.7. Nixpkgs has a [26.11 branch](https://github.com/NixOS/nixpkgs/tree/nixos-26.11). The newest matching published release branches I found across Nixpkgs, [Home Manager](https://github.com/nix-community/home-manager/tree/release-26.05) and [System Manager](https://github.com/numtide/system-manager/tree/release-26.05) were 26.05. These are candidates to qualify. Resolve the newest compatible set again when writing the lockfile. Check the vendor recovery image and OTA for the actual hardware at qualification time. Record the installed version and the recovery image version separately.
+The flake locks the Nixpkgs package set and the Home Manager revision for user environments. The optional System Manager profile has its own compatible input. The installer, assistant applications and desktop sessions carry separate upstream release selections. The audit reports changes to signed ARM64 artifacts, newer releases and movements of intentionally pinned development branches. [Dependency selection and exceptions](docs/dependencies.md) · [Optional system generations](docs/system-generations.md)
 
 ## Collaboration
 
