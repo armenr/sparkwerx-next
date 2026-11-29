@@ -73,7 +73,9 @@ class Account:
         self.home = Path(account.pw_dir)
         if Path.home() != self.home:
             raise ValueError("Run as the target account with its normal HOME.")
-        state = Path(os.environ.get("XDG_STATE_HOME", self.home / ".local/state"))
+        state = Path(os.environ.get("XDG_STATE_HOME") or self.home / ".local/state")
+        if not state.is_absolute():
+            raise ValueError("XDG_STATE_HOME must be an absolute path.")
         self.state = state / "sparkwerx/userland"
         self.current = state / "home-manager/gcroots/current-home"
         xdg_profiles = state / "nix/profiles"
@@ -171,8 +173,12 @@ class Account:
         os.replace(f.name, recovery)
         unit = f"sparkwerx-userland-rollback-{transaction}"
         python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable
+        environment = ["--setenv=PATH=" + os.environ.get("PATH", os.defpath)]
+        for key in ("XDG_STATE_HOME", "NIX_STATE_DIR", "NIX_REMOTE"):
+            if os.environ.get(key):
+                environment.append(f"--setenv={key}={os.environ[key]}")
         command = ["systemd-run", "--user", "--quiet", "--collect", "--on-active=10m",
-                   "--unit", unit, python, "-IB", str(recovery), "_recover", transaction]
+                   *environment, "--unit", unit, python, "-IB", str(recovery), "_recover", transaction]
         subprocess.run(command, check=True)
         return unit
 

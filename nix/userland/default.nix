@@ -38,6 +38,6 @@ in {
     packages = map (p: {
       name = nixpkgs.lib.getName p;
       version = nixpkgs.lib.getVersion p;
-    }) config.home.packages;
+    }) (nixpkgs.lib.unique config.home.packages);
   };
 }
