@@ -1,34 +1,44 @@
 # Preview one Spark or a two-Spark cluster
 
-Start with the Spark or Sparks booted into their current installations. On the management workstation, you need Python 3, the Tailscale CLI and working Tailscale SSH access to each Spark. Each Spark needs Python 3, readable device information under `/sys` and `nvidia-smi`. The preview runs as the ordinary user and works before installing Nix or restoring a factory image.
+Use this guide to inspect, provision and qualify one standalone Spark or a directly connected pair. Before power-on, prepare the SparkWerx checkout, Python 3 and the Tailscale CLI on the management workstation. For a first boot, complete local setup and enroll each Spark in Tailscale. For an existing installation, boot the current OS and use its existing SSH login.
+
+Set `SPARK_A` in your workstation shell to the destination in `USER@PEER` form. For a pair, set `SPARK_B` to the second destination. Each value uses the intended Unix account and its Tailscale DNS name. Keep these values and raw command output local. Run the following commands from the checkout.
 
 ## Inspect one Spark
 
-From the repository root on the workstation, replace `alice@spark-a` with your Unix login and the Spark’s Tailscale DNS name. The name you use to connect can differ from the hostname the Spark reports.
+Start with a read-only plan. Check the reported login, OS hostname, DGX OS, running kernel and GB10 GPU. The destination name can differ from the OS hostname.
 
 ```sh
-./sparkwerx onboard --plan alice@spark-a
+./sparkwerx onboard --plan "$SPARK_A"
 ```
 
-Check the reported login, hostname, DGX OS, kernel and GPU. A successful inspection prints `Standalone: inspected`. If it prints `Standalone: unknown`, use the reported reason and next step to resolve the missing evidence. A single-node preview needs no cluster cable.
+A successful node inspection prints `Standalone: inspected`. The subsequent `Configuration plan` reports whether the pinned user environment needs work. Installing this release requires the factory ARM64 Python 3.12 or newer, `make`, `g++`, an `nvcc` with `sm_121` support, and access from the Spark to the pinned NVIDIA source archive.
+
+```sh
+./sparkwerx onboard --apply "$SPARK_A"
+./sparkwerx qualify "$SPARK_A"
+./sparkwerx onboard --plan "$SPARK_A"
+```
+
+Apply verifies the source archive, builds NCCL 2.32.7 against factory CUDA and activates a dedicated venv under `~/.local/share/sparkwerx/current`. The build log is `~/.local/share/sparkwerx/build.log` on that Spark. Qualify uses factory cuBLAS to scale a vector on the local GPU and checks all 1,048,576 returned values. Look for `Qualification: standalone cuBLAS vector scaling verified` and `Configuration plan: no-change`. The local run works with the cluster cable unplugged. [Pinned build recipe](../lib/standalone_node.py)
 
 ## Inspect a pair
 
-To add a sibling to the preview, keep the first Spark's login and supply the second one to the same command. The Unix logins may differ, and you can list the nodes in either order. You can take the first inventory with the cluster cable unplugged.
+To add a sibling, supply both destinations to the same command. The Unix logins may differ, and you can list the nodes in either order. You can take the first inventory with the cluster cable unplugged.
 
 ```sh
-./sparkwerx onboard --plan alice@spark-a bob@spark-b
+./sparkwerx onboard --plan "$SPARK_A" "$SPARK_B"
 ```
 
-The existing `./sparkwerx cluster onboard --plan alice@spark-a bob@spark-b` spelling runs the same preview. One and two Sparks are supported today. Keep the management connection available while you inspect the separate ConnectX-7 data link.
+`./sparkwerx cluster onboard` is an alias for `./sparkwerx onboard`. Keep the management connection available while you inspect the separate ConnectX-7 data link.
 
 | Link result | Next action |
 | --- | --- |
 | `disconnected` | Follow the cable step below and rerun the preview. |
 | `unknown` | Read the reported missing or ambiguous observation. Verify both ends before treating this as a cabling fault. |
-| `connected-unverified` | Both ends have evidence of carrier. Verify which interfaces actually connect the two Sparks before configuring addresses. |
+| `connected-unverified` | Both ends report carrier. Check the socket, negotiated speed, two PCI paths and their RoCE devices, then run the pair qualification. |
 
-For either command, exit status 0 means the inventory completed for the requested host or pair. Exit 1 means a host check failed or the preview could not establish two distinct Sparks. Check the two destinations and the reported reason before retrying. Exit 2 indicates invalid arguments, including three or more hosts.
+Read the plan even when the command exits successfully. A pair preview can exit 0 with `Configuration plan: insufficient` if the link or configuration evidence is incomplete. A nonzero status on apply or qualify means that operation did not complete. Exit 2 indicates invalid arguments, including three or more destinations.
 
 ## Connect the cable
 
@@ -38,8 +48,40 @@ After seating the cable, rerun the same preview. If the link remains down, check
 
 One physical QSFP port on a Spark maps to two Linux Ethernet interfaces. Seeing both for the selected port is expected. `ibdev2netdev` shows how the Ethernet names map to RoCE devices. Before commissioning a pair with different DGX OS releases, review the supported updates for each machine. NVIDIA recommends current system software on both. [ConnectX-7 interface mapping](https://docs.nvidia.com/dgx/dgx-spark/spark-clustering.html#full-correspondence-table) · [NVIDIA cluster prerequisites](https://build.nvidia.com/spark/connect-multiple-sparks/cable-devices)
 
-## What comes next
+## Commission a cabled pair
 
-SparkWerx currently provides read-only discovery. Standalone provisioning is planned. For a pair, the first deployment milestone is automatic network configuration, resume after interruption and end-to-end verification on the two existing installations, before factory recovery of the pilot.
+Onboarding a pair uses the existing fabric by default. Both Sparks should show both PCI paths on the same QSFP port. The default profile runs under the existing users and uses the current addresses, routes and MTU. On interfaces without IPv4 addresses, the ranks use Tailscale for rendezvous and inspect the RoCE modes available on both hosts. They select RoCE v2 when both endpoints have matching assigned link-local addresses, or RoCE v1 for a compatible layer-2 link. The commissioning run reports the mode, GID index, channel count and per-interface counters. For port 1, add `--port 1` to every pair command.
 
-The planned SparkWerx qualification runs a two-rank NCCL all-reduce with one GPU on each Spark. It must check the result, identify the transport and show traffic on the direct interfaces, then record software versions, message sizes and measured bandwidth. NVIDIA’s two-node example uses an all-gather collective. Both tests require a configured link. [NVIDIA two-node NCCL playbook](https://build.nvidia.com/spark/nccl/two-nodes)
+```sh
+./sparkwerx onboard --plan "$SPARK_A" "$SPARK_B"
+./sparkwerx onboard --apply "$SPARK_A" "$SPARK_B"
+./sparkwerx onboard --plan "$SPARK_A" "$SPARK_B"
+```
+
+`Fabric plan` describes network settings. The combined `Configuration plan` reports `no-change` when both pinned user environments and the selected fabric profile match. A no-change plan can coexist with an absent qualification record.
+
+Pair apply verifies or installs the two runtimes, then starts one rank on each GPU. A passing run prints `Qualification: two-GPU all-reduce verified`, the verified value count, peer send and receive channels over `NET/IB`, per-interface TX/RX byte deltas, and the size and elapsed time of the timed collectives. The negotiated cable speed is a separate measurement. Keep the checkout revision and a sanitized copy of the run results for comparison after reboot.
+
+Successful default-profile apply writes a receipt on the workstation under `$XDG_STATE_HOME/sparkwerx/fabric` (default `~/.local/state/sparkwerx/fabric`). Look for both `Configuration plan: no-change` and `Qualification record for this boot and setup: present` on the next plan. A change to either node's verified runtime fingerprint invalidates the previous receipt. To run a fresh job independently, use `./sparkwerx qualify "$SPARK_A" "$SPARK_B"`. To refresh the receipt, run pair apply.
+
+### Recheck after a reboot
+
+Use the same checkout, users and port so the results are comparable. SparkWerx leaves the reboot to the operator.
+
+1. Before reboot, save the current local GPU result and plan for each node being checked. For an accepted pair, also save its successful pair apply and the following no-change plan with a present receipt.
+2. Reboot the selected Spark during the intended maintenance window and wait for its Tailscale SSH login to return. Run its single-node plan and qualify commands again. A standalone reboot passes when the plan shows no changes and cuBLAS verifies the vector.
+3. For a pair, run the pair plan again. The previous receipt applies to the previous boot, so expect `absent`. Run pair apply to perform the collective on this boot, then rerun the plan for `no-change` and a present receipt. If the collective fails, retain the failure stage and leave pair qualification open.
+
+### Manage IPv4 addresses on the direct link
+
+Select `--managed-ipv4` when your workload needs stable IPv4 assignments. This compares live IPv4 and effective Netplan settings. Read the proposed addresses for both PCI paths and both nodes. The planner reuses compatible settings and preserves the existing MTU. An incomplete observation yields `Configuration plan: insufficient`.
+
+```sh
+./sparkwerx onboard --plan --managed-ipv4 "$SPARK_A" "$SPARK_B"
+./sparkwerx onboard --apply --managed-ipv4 "$SPARK_A" "$SPARK_B"
+./sparkwerx qualify --managed-ipv4 "$SPARK_A" "$SPARK_B"
+```
+
+Managed apply runs a privileged network transaction. It records progress on each endpoint, applies the reviewed address changes, and checks the direct routes and interface-bound pings. Run the separate qualify command for GPU evidence. When the per-node users need a password for managed operations, add `--ask-sudo` in an interactive workstation terminal. It prompts separately for each Spark.
+
+If a managed transaction is interrupted, resume with `./sparkwerx onboard --resume --managed-ipv4 "$SPARK_A" "$SPARK_B"`. To undo the recorded address changes, use `--rollback` in place of `--resume`. Use the same port and both destinations for recovery. [NVIDIA two-node NCCL playbook](https://build.nvidia.com/spark/nccl/two-nodes)

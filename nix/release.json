@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "nccl": {
+    "version": "2.32.7",
+    "revision": "351f33fd087e0c4d0cfb99f1c61dc13da7996c28",
+    "archiveUrl": "https://codeload.github.com/NVIDIA/nccl/tar.gz/351f33fd087e0c4d0cfb99f1c61dc13da7996c28",
+    "archiveSha256": "296f8f684d67f1d4975475b8a1921b721b21bf788c932521153ffc04374cc9bb",
+    "cudaArch": "sm_121"
+  }
+}
