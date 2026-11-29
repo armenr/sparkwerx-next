@@ -2,6 +2,19 @@
 let
   cfg = config.sparkwerx.userland;
   tools = import ./tools { inherit pkgs; };
+  desktopEntries = pkgs.runCommand "sparkwerx-assistant-desktop-entries" {
+    nativeBuildInputs = [ pkgs.desktop-file-utils ];
+  } ''
+    mkdir -p "$out"
+    # The account baseline adds the callback handler and keeps normal web links
+    # with the browser that the desktop already uses.
+    desktop-file-install --dir="$out" \
+      --remove-mime-type=x-scheme-handler/http \
+      --remove-mime-type=x-scheme-handler/https \
+      ${cfg.assistantPackages.chatgpt}/share/applications/chatgpt.desktop
+    ln -s ${cfg.assistantPackages.claude-desktop}/share/applications/com.anthropic.Claude.desktop "$out/"
+    update-desktop-database "$out"
+  '';
 in {
   options.sparkwerx.userland = {
     enable = lib.mkEnableOption "the SparkWerx user environment";
@@ -41,10 +54,12 @@ in {
 
     # Reach the factory GNOME launcher even before a new shell loads the Nix profile.
     xdg.dataFile = {
-      "applications/chatgpt.desktop".source =
-        "${cfg.assistantPackages.chatgpt}/share/applications/chatgpt.desktop";
+      "applications/chatgpt.desktop".source = "${desktopEntries}/chatgpt.desktop";
       "applications/com.anthropic.Claude.desktop".source =
         "${cfg.assistantPackages.claude-desktop}/share/applications/com.anthropic.Claude.desktop";
     };
+    home.extraBuilderCommands = lib.mkIf (config.xdg.dataHome == "${config.home.homeDirectory}/.local/share") ''
+      ln -s ${desktopEntries}/mimeinfo.cache "$out/assistant-mimeinfo.cache"
+    '';
   };
 }

@@ -98,6 +98,22 @@ class OfflineAccountPlan(unittest.TestCase):
         self.sudo.assert_not_called()
         self.build.assert_not_called()
 
+    def test_desktop_cache_drift_requires_account_repair(self):
+        self.install()
+        registrations = ("[MIME Cache]\nx-scheme-handler/codex=chatgpt.desktop;\n"
+                         "x-scheme-handler/claude=com.anthropic.Claude.desktop;\n")
+        (self.gen / "assistant-mimeinfo.cache").write_text(registrations)
+        self.assertEqual(provider.account_plan(self.account),
+                         ("repair", "refresh assistant desktop associations"))
+        cache = self.account.desktop_cache()
+        cache.parent.mkdir(parents=True)
+        cache.write_text(registrations)
+        self.assertEqual(provider.plan(), "no-change")
+        with cache.open("a") as stream:
+            stream.write("x-scheme-handler/https=another-browser.desktop;chatgpt.desktop;\n")
+        self.assertEqual(provider.account_plan(self.account),
+                         ("repair", "refresh assistant desktop associations"))
+
     def test_missing_launch_command_or_foreign_account_is_insufficient(self):
         self.install()
         (self.gen / "home-path/bin/claude").unlink()

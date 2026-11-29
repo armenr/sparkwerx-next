@@ -1,6 +1,7 @@
 """Operate the SparkWerx user baseline or a private Home Manager declaration."""
 
 import argparse
+import configparser
 import contextlib
 import fcntl
 import hashlib
@@ -10,6 +11,7 @@ from pathlib import Path
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,6 +19,9 @@ import uuid
 
 NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
 BASELINE_COMMANDS = ("ncdu", "lazydocker", "devbox", "codex", "claude", "chatgpt", "claude-desktop")
+APPLICATIONS = ".local/share/applications"
+ASSISTANT_DESKTOPS = {"chatgpt.desktop", "com.anthropic.Claude.desktop"}
+MIME_SECTION = "MIME Cache"
 
 
 def output(*args):
@@ -67,6 +72,40 @@ def leaves(generation):
             leaf = Path(directory) / name
             result[str(leaf.relative_to(root))] = str(leaf)
     return result
+
+
+def read_desktop_cache(path):
+    cache = configparser.ConfigParser(interpolation=None)
+    cache.optionxform = str
+    try:
+        with path.open() as stream:
+            cache.read_file(stream)
+    except (configparser.Error, UnicodeError) as exc:
+        raise ValueError(f"Cannot read the generated desktop cache at {path}.") from exc
+    except FileNotFoundError:
+        pass
+    return cache
+
+
+def assistant_associations(cache):
+    if not cache.has_section(MIME_SECTION):
+        return {}
+    entries = {}
+    for media, handlers in cache[MIME_SECTION].items():
+        selected = [entry for entry in handlers.split(";") if entry in ASSISTANT_DESKTOPS]
+        if selected:
+            entries[media] = selected
+    return entries
+
+
+def expected_associations(generation):
+    if generation:
+        path = Path(generation) / "assistant-mimeinfo.cache"
+        if os.path.lexists(path):
+            if not path.is_file():
+                raise ValueError(f"The built generation is missing its source for {path.name}.")
+            return assistant_associations(read_desktop_cache(path))
+    return None
 
 
 class Account:
@@ -136,6 +175,40 @@ class Account:
             raise ValueError(f"Unsupported managed path or symlinked parent: {name}")
         return path
 
+    def desktop_cache(self):
+        path = self.managed_file(f"{APPLICATIONS}/mimeinfo.cache")
+        if os.path.lexists(path) and not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError(f"An existing non-regular file occupies {path}.")
+        return path
+
+    def update_associations(self, expected, *, remove_empty=False):
+        path = self.desktop_cache()
+        cache = read_desktop_cache(path)
+        current = assistant_associations(cache)
+        if current == expected:
+            return
+        if not cache.has_section(MIME_SECTION):
+            cache.add_section(MIME_SECTION)
+        section = cache[MIME_SECTION]
+        # Reconcile only the IDs provided by the account generation. Other
+        # launchers and mimeapps.list choices belong to the desktop user.
+        for media in sorted(current.keys() | expected.keys()):
+            others = [entry for entry in section.get(media, "").split(";")
+                      if entry and entry not in ASSISTANT_DESKTOPS]
+            handlers = others + expected.get(media, [])
+            if handlers:
+                section[media] = ";".join(handlers) + ";"
+            else:
+                del section[media]
+        if remove_empty and not section and cache.sections() == [MIME_SECTION]:
+            path.unlink()
+        else:
+            with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+                staged = Path(tmp) / path.name
+                with staged.open("w") as stream:
+                    cache.write(stream, space_around_delimiters=False)
+                os.replace(staged, path)
+
     def snapshot(self, candidate):
         previous = link(self.current)
         if self.selector.exists() and str(self.selector.resolve()) != previous:
@@ -166,6 +239,9 @@ class Account:
                 raise ValueError(f"The built generation is missing its source for {name}.")
             if link(self.managed_file(name)) != expected["candidate"]:
                 differences.append(f"restore managed file {name}")
+        associations = expected_associations(generation)
+        if associations is not None and assistant_associations(read_desktop_cache(self.desktop_cache())) != associations:
+            differences.append("refresh assistant desktop associations")
         path = (Path(generation) / "home-path").resolve(strict=True)
         if offline:
             if not self.default.exists():
@@ -194,6 +270,8 @@ class Account:
     def restore(self, receipt):
         candidate = receipt["candidate"]
         previous = receipt["previous"]
+        if "desktopCacheBefore" in receipt:
+            read_desktop_cache(self.desktop_cache())
         for name, spec in receipt["files"].items():
             if link(self.managed_file(name)) not in (spec["before"], spec["candidate"]):
                 raise ValueError(f"User edits at {name} need review before rollback.")
@@ -220,6 +298,9 @@ class Account:
         replace_link(self.current, previous)
         if previous and previous != candidate:
             subprocess.run([str(Path(previous) / "activate")], check=True)
+        if "desktopCacheBefore" in receipt:
+            before = receipt["desktopCacheBefore"]
+            self.update_associations(before or {}, remove_empty=before is None)
         print("Restored the previous user environment.")
 
     def arm_recovery(self, transaction):
@@ -249,6 +330,10 @@ class Account:
         return unit
 
     def activate(self, receipt):
+        associations = expected_associations(receipt["candidate"])
+        if associations is not None or expected_associations(receipt["previous"]) is not None:
+            cache = self.desktop_cache()
+            receipt["desktopCacheBefore"] = assistant_associations(read_desktop_cache(cache)) if cache.exists() else None
         transaction = uuid.uuid4().hex
         receipt["transaction"] = transaction
         unit = self.arm_recovery(transaction)
@@ -261,6 +346,8 @@ class Account:
         write_receipt(self.pending, receipt)
         try:
             subprocess.run([str(Path(receipt["candidate"]) / "activate")], check=True)
+            if "desktopCacheBefore" in receipt:
+                self.update_associations(associations or {})
             self.verify(receipt)
         except (ValueError, OSError, subprocess.SubprocessError):
             self.restore(receipt)

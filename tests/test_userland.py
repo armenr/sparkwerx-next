@@ -56,6 +56,42 @@ class UserGenerationTest(unittest.TestCase):
         self.assertFalse(os.path.lexists(account.current))
         self.assertFalse(os.path.lexists(account.selector))
 
+    def test_desktop_registration_rollback_preserves_new_unrelated_cache_entries(self):
+        account = self.account
+        receipt = account.snapshot(str(self.gen))
+        cache = account.desktop_cache()
+        cache.parent.mkdir(parents=True)
+        cache.write_text("[MIME Cache]\nx-scheme-handler/https=browser.desktop;\n"
+                         "x-scheme-handler/codex=alternative.desktop;\n")
+        config = account.home / ".config/mimeapps.list"
+        config.parent.mkdir()
+        preferences = "[Default Applications]\nx-scheme-handler/codex=alternative.desktop;\n"
+        config.write_text(preferences)
+        receipt["desktopCacheBefore"] = {}
+        account.update_associations({"x-scheme-handler/codex": ["chatgpt.desktop"],
+                                     "x-scheme-handler/claude": ["com.anthropic.Claude.desktop"]})
+        installed = userland.read_desktop_cache(cache)[userland.MIME_SECTION]
+        self.assertEqual(installed["x-scheme-handler/codex"], "alternative.desktop;chatgpt.desktop;")
+        with cache.open("a") as stream:
+            stream.write("image/png=other-viewer.desktop;\n")
+        account.restore(receipt)
+        restored = userland.read_desktop_cache(cache)[userland.MIME_SECTION]
+        self.assertEqual(dict(restored), {"x-scheme-handler/https": "browser.desktop;",
+                                         "x-scheme-handler/codex": "alternative.desktop;",
+                                         "image/png": "other-viewer.desktop;"})
+        self.assertEqual(config.read_text(), preferences)
+
+    def test_fresh_rollback_removes_only_generated_desktop_cache(self):
+        account = self.account
+        receipt = account.snapshot(str(self.gen))
+        cache = account.desktop_cache()
+        cache.parent.mkdir(parents=True)
+        receipt["desktopCacheBefore"] = None
+        account.update_associations({"x-scheme-handler/codex": ["chatgpt.desktop"]})
+        self.assertTrue(cache.exists())
+        account.restore(receipt)
+        self.assertFalse(cache.exists())
+
     def test_changed_leaf_preserved_before_any_rollback_mutation(self):
         receipt = self.account.snapshot(str(self.gen))
         self.account.current.symlink_to(self.gen)

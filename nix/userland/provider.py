@@ -36,6 +36,7 @@ def account_plan(account):
                      ".local/share/applications/com.anthropic.Claude.desktop"):
             if os.path.lexists(account.managed_file(name)):
                 raise ValueError(f"An existing account file occupies {name}.")
+        manage.read_desktop_cache(account.desktop_cache())
         return "install", "build and activate the shared user environment"
 
     receipt = json.loads(account.retained.read_text())

@@ -32,9 +32,17 @@ pkgs.runCommand "sparkwerx-user-environment-check" { } ''
   for desktop in ${base.tools.chatgpt} ${base.tools.claude-desktop}; do
     test -n "$(find "$desktop/share/applications" -name '*.desktop' -print -quit)"
   done
+  generation=${base.homeConfiguration.activationPackage}
   for entry in chatgpt.desktop com.anthropic.Claude.desktop; do
-    test -f "${base.homeConfiguration.activationPackage}/home-files/.local/share/applications/$entry"
+    test -f "$generation/home-files/.local/share/applications/$entry"
   done
+  cache="$generation/assistant-mimeinfo.cache"
+  grep -Fx 'x-scheme-handler/codex=chatgpt.desktop;' "$cache"
+  grep -Fx 'x-scheme-handler/claude=com.anthropic.Claude.desktop;' "$cache"
+  if grep -Eq '^x-scheme-handler/https?=' "$cache"; then
+    echo 'The assistant registration must preserve the session browser.' >&2
+    exit 1
+  fi
   test -x ${personal.package}/bin/jq
   touch "$out"
 ''
