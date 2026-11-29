@@ -164,21 +164,21 @@ def read_root_fabric(peers, nodes, port, probe, passwords):
     return True
 
 
-def configure_nodes(peers, action):
+def configure_nodes(peers, action, bundle=None):
     from lib.standalone import configure
     for peer in peers:
         print(f"Node environment: {peer}", flush=True)
-        status = configure(peer, action)
+        status = configure(peer, action, bundle)
         if status:
             return status
     return 0
 
 
-def inspect_environments(nodes):
+def inspect_environments(nodes, bundle=None):
     from lib.standalone import inspect_environment
     for node in nodes:
         print(f"Node environment: {node['peer']}", flush=True)
-        status, fingerprint = inspect_environment(node["peer"])
+        status, fingerprint = inspect_environment(node["peer"], bundle)
         if status == "no-change" and not re.fullmatch(r"[a-f0-9]{64}", fingerprint or ""):
             status = "insufficient"
         node["environment_status"] = status
@@ -210,7 +210,7 @@ def existing_endpoints(nodes, port):
     return endpoints
 
 
-def handle_pair(peers, nodes, port, action, probe, ask_sudo, existing):
+def handle_pair(peers, nodes, port, action, probe, ask_sudo, existing, bundle=None):
     issue = identity_issue(nodes)
     state = "unknown" if issue else link_state(nodes, port)
     print(f"\nLink: {state}")
@@ -231,7 +231,7 @@ def handle_pair(peers, nodes, port, action, probe, ask_sudo, existing):
         return execute(peers, None, action, port, passwords=passwords)
 
     if action in ("plan", "qualify"):
-        environments_ready = inspect_environments(nodes)
+        environments_ready = inspect_environments(nodes, bundle)
         if action == "qualify" and not environments_ready:
             print("Qualification requires the verified pinned runtime on both nodes. Run onboarding first.")
             return 1
@@ -258,10 +258,10 @@ def handle_pair(peers, nodes, port, action, probe, ask_sudo, existing):
             return 0
         from lib.qualify import qualify
         if action == "apply":
-            rc = configure_nodes(peers, "apply")
+            rc = configure_nodes(peers, "apply", bundle)
             if rc:
                 return rc
-            if not inspect_environments(nodes):
+            if not inspect_environments(nodes, bundle):
                 print("The installed environment on one or both nodes did not verify.")
                 return 1
             return qualify(peers, endpoints, on_success=lambda results:
@@ -291,17 +291,17 @@ def handle_pair(peers, nodes, port, action, probe, ask_sudo, existing):
             return 1
         from lib.qualify import qualify
         return qualify(peers, [selected_paths(node["interfaces"], port) for node in nodes])
-    rc = configure_nodes(peers, "apply")
+    rc = configure_nodes(peers, "apply", bundle)
     if rc:
         return rc
-    if not inspect_environments(nodes):
+    if not inspect_environments(nodes, bundle):
         print("The installed environment on one or both nodes did not verify.")
         return 1
     from lib.fabric_transaction import execute
     return execute(peers, plans, "apply", port, passwords=passwords)
 
 
-def handle_standalone(node, action):
+def handle_standalone(node, action, bundle=None):
     if node["issues"]:
         print("\nStandalone: unknown")
         print("Next: Resolve the reported inspection issues, then retry.")
@@ -309,14 +309,14 @@ def handle_standalone(node, action):
     peer = node["peer"]
     print("\nStandalone: inspected")
     if action == "plan":
-        inspect_environments([node])
+        inspect_environments([node], bundle)
         print("Configuration plan:", node["environment_status"])
         return int(node["environment_status"] == "insufficient")
     if action == "qualify":
         from lib.qualify import qualify
         return qualify([peer], None)
     from lib.standalone import configure
-    return configure(peer, action)
+    return configure(peer, action, bundle)
 
 
 def add_targets(parser):
@@ -342,6 +342,8 @@ def add_onboard(commands):
         ("rollback", "undo the recorded pair transaction"),
     ):
         modes.add_argument(f"--{action}", dest="action", action="store_const", const=action, help=description)
+    onboard.add_argument("--runtime-bundle", type=Path, metavar="DIR",
+                         help="stage this verified ARM64 flake output in the user venv (plan/apply)")
     add_targets(onboard)
 
 
@@ -362,6 +364,15 @@ def main():
         parser.error("fabric options, resume and rollback require two Spark destinations")
     if args.profile != "managed" and (args.ask_sudo or args.action in ("resume", "rollback")):
         parser.error("--ask-sudo, resume and rollback require the --managed-ipv4 profile")
+    bundle = None
+    if getattr(args, "runtime_bundle", None) is not None:
+        if args.action not in ("plan", "apply"):
+            parser.error("--runtime-bundle is available for plan and apply")
+        from lib.standalone_bundle import read_bundle
+        try:
+            bundle = read_bundle(args.runtime_bundle)
+        except (OSError, ValueError) as error:
+            parser.error(f"Cannot use the selected runtime bundle: {error}")
     existing = pair and args.profile != "managed"
     port = (0 if args.port is None else args.port) if pair else None
     try:
@@ -375,8 +386,8 @@ def main():
     for node in nodes:
         report(node)
     if pair:
-        return handle_pair(args.peers, nodes, port, args.action, program, args.ask_sudo, existing)
-    return handle_standalone(nodes[0], args.action)
+        return handle_pair(args.peers, nodes, port, args.action, program, args.ask_sudo, existing, bundle)
+    return handle_standalone(nodes[0], args.action, bundle)
 
 
 if __name__ == "__main__":
