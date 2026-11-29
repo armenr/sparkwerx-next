@@ -34,6 +34,8 @@ The setup wizard's common account plan is an offline observation. It prints the 
 
 The wizard can establish Nix first, complete management enrollment, and then apply the account environment. Only a required Nix install or upgrade invokes local terminal sudo. Realization and package downloads start during account apply. Reapplying an already verified current installation skips both sudo and the build. Building the same generation under an updated release refreshes its receipt while preserving the preceding rollback point.
 
+The opt-in `SPARKWERX_TEST_COLD_NODE=1 python3 -B -m unittest discover -s tests -p test_userland_provider.py -k test_local_provider_from_factory_login` rehearsal requires a fresh disposable ARM64 Ubuntu VM, an ordinary account and its local sudo terminal. It installs Nix, confirms the account is still unconfigured, then applies and rolls back the account environment.
+
 The release fingerprint includes the account and the release source. An immutable packaged source uses its Nix store identity. A Git checkout includes its revision and tracked working-tree content. An extracted source release is checked from its files. Switching delivery forms may require one verification even when the resulting generation is identical.
 
 ## User rollback and recovery

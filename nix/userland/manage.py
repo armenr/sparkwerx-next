@@ -119,6 +119,7 @@ class Account:
                 "An existing Home Manager profile is active. Use its explicit private flake reference "
                 "or run the shared baseline on a fresh account."
             )
+        return ownership
 
     @contextlib.contextmanager
     def lock(self):
@@ -155,7 +156,7 @@ class Account:
             "previousDefault": str(self.default.resolve()) if self.default.exists() else None,
         }
 
-    def differences(self, receipt):
+    def differences(self, receipt, *, offline=False):
         differences = []
         generation = receipt["candidate"]
         if link(self.current) != generation or str(self.selector.resolve()) != generation:
@@ -166,15 +167,22 @@ class Account:
             if link(self.managed_file(name)) != expected["candidate"]:
                 differences.append(f"restore managed file {name}")
         path = (Path(generation) / "home-path").resolve(strict=True)
-        if str(path) not in package_paths(self.default):
-            differences.append("restore the Home Manager package environment")
-        elif receipt.get("selection") == "baseline":
+        if offline:
+            if not self.default.exists():
+                return differences + ["restore the Home Manager package environment"]
+            if receipt.get("verifiedDefault") != str(self.default.resolve(strict=True)):
+                differences.append("verify the current Nix package selection")
+        elif str(path) not in package_paths(self.default):
+            return differences + ["restore the Home Manager package environment"]
+        if receipt.get("selection") == "baseline":
             for name in BASELINE_COMMANDS:
                 intended = path / "bin" / name
                 actual = self.default / "bin" / name
                 if not intended.is_file() or not os.access(intended, os.X_OK):
                     raise ValueError(f"The built user environment is missing its executable {name}.")
-                if not actual.is_file() or not actual.samefile(intended):
+                if not actual.exists():
+                    differences.append(f"restore the user command {name}")
+                elif not actual.samefile(intended):
                     raise ValueError(f"The active Nix profile has an unexpected executable for {name}.")
         return differences
 
@@ -258,14 +266,17 @@ class Account:
             self.restore(receipt)
             self.pending.unlink()
             raise
+        receipt["verifiedDefault"] = str(self.default.resolve(strict=True))
         if repair:
             # Preserve the prior switch as the user's rollback point after repair.
             last["selection"] = receipt["selection"]
+            last["verifiedDefault"] = receipt["verifiedDefault"]
             if "releaseFingerprint" in receipt:
                 last["releaseFingerprint"] = receipt["releaseFingerprint"]
             write_receipt(self.retained, last)
             self.pending.unlink()
         else:
+            write_receipt(self.pending, receipt)
             os.replace(self.pending, self.retained)
         if unit:
             subprocess.run(["systemctl", "--user", "stop", unit + ".timer"], check=False)
@@ -458,10 +469,14 @@ def run_profile(args):
                     return
                 if args.action == "apply" and account.retained.exists():
                     last = json.loads(account.retained.read_text())
+                    verified_default = str(account.default.resolve(strict=True))
                     if last["candidate"] == candidate and (
-                        last.get("selection") != receipt["selection"] or stamp and last.get("releaseFingerprint") != stamp
+                        last.get("selection") != receipt["selection"]
+                        or last.get("verifiedDefault") != verified_default
+                        or stamp and last.get("releaseFingerprint") != stamp
                     ):
                         last["selection"] = receipt["selection"]
+                        last["verifiedDefault"] = verified_default
                         if stamp:
                             last["releaseFingerprint"] = stamp
                         write_receipt(account.retained, last)

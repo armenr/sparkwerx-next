@@ -68,6 +68,7 @@ class OfflineAccountPlan(unittest.TestCase):
         account.default.symlink_to(self.gen / "home-path")
         self.home_file.symlink_to(self.leaf)
         manage.write_receipt(account.retained, {"candidate": str(self.gen), "selection": "baseline",
+                                                "verifiedDefault": str(account.default.resolve()),
                                                 "files": {"managed-file": {"before": None, "candidate": str(self.leaf)}},
                                                 "releaseFingerprint": manage.release_fingerprint(account)})
 
@@ -83,7 +84,8 @@ class OfflineAccountPlan(unittest.TestCase):
 
     def test_no_change_requires_live_state_and_current_release(self):
         self.install()
-        with patch.object(manage.subprocess, "check_output", side_effect=AssertionError("unexpected subprocess")):
+        with patch.object(manage.subprocess, "check_output", side_effect=AssertionError("unexpected subprocess")), \
+             patch.object(manage, "package_paths", side_effect=AssertionError("unexpected Nix manifest evaluation")):
             self.assertEqual(provider.plan(), "no-change")
             self.assertEqual(provider.apply(), 0)
             (self.source / "flake.nix").write_text("changed recipe")
@@ -118,6 +120,16 @@ class OfflineAccountPlan(unittest.TestCase):
         self.install()
         self.leaf.unlink()
         self.assertEqual(provider.plan(), "insufficient")
+
+    def test_changed_default_profile_requires_verification_even_with_identical_commands(self):
+        self.install()
+        changed = self.gen / "other-user-environment"
+        changed.mkdir()
+        (changed / "bin").symlink_to(self.gen / "home-path/bin")
+        self.account.default.unlink()
+        self.account.default.symlink_to(changed)
+        with patch.object(manage, "package_paths", side_effect=AssertionError):
+            self.assertEqual(provider.plan(), "changes")
 
     def test_reverify_same_generation_keeps_previous_rollback_record(self):
         self.install()
@@ -158,7 +170,10 @@ class ColdOrdinaryAccount(unittest.TestCase):
         with patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
             self.assertEqual(provider.plan(), "changes")
             self.assertFalse(Path("/nix").exists())
-            self.assertEqual(provider.apply(), 0)
+            self.assertEqual(provider.ensure_nix(), 0)
+            self.assertEqual(manage.Account().ownership(), "unconfigured")
+            with patch.object(provider, "install_runtime", side_effect=AssertionError):
+                self.assertEqual(provider.apply(), 0)
             self.assertEqual(provider.plan(), "no-change")
             with patch.object(provider, "install_runtime", side_effect=AssertionError), \
                  patch.object(manage, "build_generation", side_effect=AssertionError):

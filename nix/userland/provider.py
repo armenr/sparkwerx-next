@@ -29,8 +29,7 @@ class Observation:
 
 
 def account_plan(account):
-    account.require_baseline_scope()
-    if account.ownership() == "unconfigured":
+    if account.require_baseline_scope() == "unconfigured":
         # Catch known fresh-account collisions before requesting a Nix install.
         for name in (".cache/.keep", ".local/state/.keep",
                      ".local/share/applications/chatgpt.desktop",
@@ -50,7 +49,10 @@ def account_plan(account):
         recorded = {name for name, spec in receipt["files"].items() if spec["candidate"]}
         if source_files != recorded:
             raise ValueError("The active generation differs from its recorded managed file inventory.")
-    differences = account.differences(snapshot)
+    # Activation verified Nix membership before retaining this immutable
+    # profile path. Offline planning does not evaluate a user's manifest.
+    snapshot["verifiedDefault"] = receipt.get("verifiedDefault")
+    differences = account.differences(snapshot, offline=True)
     if differences:
         return "repair", ", ".join(differences)
     if not proof_current:

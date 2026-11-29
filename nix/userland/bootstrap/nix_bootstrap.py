@@ -87,11 +87,13 @@ def check(condition, message):
         raise BootstrapError(message)
 
 
-def run(*args, output=True, allowed=(0,), timeout=60, lock=None):
+def run(*args, output=True, allowed=(0,), timeout=60, lock=None, local_daemon=False):
     # Use the persistent system Nix configuration for planning and activation.
     environment = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
                    "HOME": pwd.getpwuid(os.geteuid()).pw_dir,
                    "LANG": "C.UTF-8", "NIX_USER_CONF_FILES": ""}
+    if local_daemon:
+        environment["NIX_REMOTE"] = "daemon"
     result = subprocess.run(
         args, env=environment, text=True, check=False, timeout=timeout,
         stdout=subprocess.PIPE if output else None,
@@ -305,7 +307,10 @@ def verify_features():
 def verify_runtime(release, expected):
     check(runtime_version(release) == expected, "unexpected runtime after activation")
     verify_features()
-    daemon = json.loads(run(NIX, "--store", "daemon", "store", "info", "--json"))
+    # Check the local daemon even if the default store preference changed.
+    # NIX_REMOTE selects it without overriding a restricted daemon setting.
+    daemon = json.loads(run(NIX, "store", "info", "--json", local_daemon=True))
+    check(daemon.get("url") == "daemon", "the selected Nix store is not the local daemon")
     check(daemon.get("version") == expected, "the running Nix daemon reports a different version")
 
 
