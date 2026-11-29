@@ -41,8 +41,9 @@ class QualificationTests(unittest.TestCase):
             ident = base64.b64encode(bytes(range(128))).decode()
             with open(os.environ["QUAL_CALLS"], "a") as log:
                 print(json.dumps([sys.argv[2], rank, job["linklocal"]]), file=log)
+            fingerprint = ("e" if sys.argv[2].startswith("ada@") else "f") * 64
             if job.get("probe_roce"):
-                survey = None if os.environ.get("QUAL_FAULT") == "malformed-survey" else {"roce_versions": [1, 2]}
+                survey = None if os.environ.get("QUAL_FAULT") == "malformed-survey" else {"roce_versions": [1, 2], "gid_fingerprint": fingerprint}
                 print(json.dumps({"result": survey}))
                 sys.exit(0)
             record = {"rank": rank, "verified_elements": 1048576, "bytes": 4194304,
@@ -54,6 +55,7 @@ class QualificationTests(unittest.TestCase):
                     print(json.dumps({"id": ident, "roce_version": 1 if job["linklocal"] else 2}), flush=True)
                 else:
                     assert job["id"] == ident and job["roce_versions"] == ([1] if job["linklocal"] else [2])
+                record["gid_fingerprint"] = fingerprint if fault != "corrupt-fingerprint" else "fe80::1"
                 record.update(roce_version=1 if job["linklocal"] else 2, gid_index=rank if job["linklocal"] else None)
                 if fault == "mixed-version" and rank == 1:
                     record["roce_version"] = 2
@@ -111,13 +113,20 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual([r["rank"] for r in received], [0, 1])
 
     def test_pair_rejects_invalid_transport_counter_identity_or_gpu_result(self):
-        for fault in ("socket", "counters", "tiny", "no-send", "wrong-version", "duplicate", "wrong-result", "mixed-version", "bad-gid", "malformed-survey"):
+        for fault in ("socket", "counters", "tiny", "no-send", "wrong-version", "duplicate", "wrong-result", "mixed-version", "bad-gid", "malformed-survey", "corrupt-fingerprint"):
             with self.subTest(fault=fault), patch.dict(os.environ, QUAL_FAULT=fault):
                 received = []
                 code, report = self.invoke(self.peers, self.endpoints, received.extend)
                 self.assertEqual(code, 1, report)
                 self.assertNotIn("all-reduce verified", report)
                 self.assertEqual(received, [])
+
+    def test_survey_returns_rank_ordered_fingerprints_and_fails_closed(self):
+        observed = qualify.survey_gid_fingerprints(self.peers, self.endpoints)
+        self.assertEqual(observed, ["e" * 64, "f" * 64])
+        self.assertEqual(qualify.survey_gid_fingerprints(self.peers[::-1], self.endpoints[::-1]), observed[::-1])
+        with patch.dict(os.environ, QUAL_FAULT="malformed-survey"):
+            self.assertIsNone(qualify.survey_gid_fingerprints(self.peers, self.endpoints))
 
     def test_rejected_receipt_cannot_print_success(self):
         def reject(_results):
@@ -159,22 +168,43 @@ class QualificationTests(unittest.TestCase):
         addresses = [{"family": "inet6", "local": "fe80::2"}]
         with patch.object(qualify_rank, "Path", return_value=self.root), \
                 patch.object(qualify_rank, "current_addresses", return_value=addresses):
-            self.assertEqual(qualify_rank.linklocal_profiles(interfaces), {1: 0, 2: 1})
+            profiles, initial = qualify_rank.gid_snapshot(interfaces, True)
+            self.assertEqual(profiles, {1: 0, 2: 1})
+            self.assertEqual(qualify_rank.gid_snapshot(interfaces[::-1], True)[1], initial)
             addresses.clear()
-            self.assertEqual(qualify_rank.linklocal_profiles(interfaces), {1: 0})
+            profiles, v1 = qualify_rank.gid_snapshot(interfaces, True)
+            self.assertNotEqual(v1, initial)
+            self.assertEqual(profiles, {1: 0})
+            gid = self.root / "rdmaA/ports/1/gids/0"
+            gid.write_text("fe80:0000:0000:0000:0000:0000:0000:0001")
+            self.assertEqual(qualify_rank.gid_snapshot(interfaces, True)[1], v1)
+            gid.write_text("fe80::a")
+            self.assertNotEqual(qualify_rank.gid_snapshot(interfaces, True)[1], v1)
             (self.root / "rdmaA/ports/1/gid_attrs/ndevs/0").write_text("another")
             with self.assertRaisesRegex(qualify_rank.QualificationError, "no common usable"):
-                qualify_rank.linklocal_profiles(interfaces)
+                qualify_rank.gid_snapshot(interfaces, True)
+            addresses.append({"family": "inet", "local": "192.0.2.4"})
+            numbered, digest = qualify_rank.gid_snapshot(interfaces, False)
+            self.assertEqual(numbered, {2: None})
+            # Numbered NCCL auto-selection permits distinct local indices per HCA.
+            port = self.root / "rdmaA/ports/1"
+            for directory in ("gids", "gid_attrs/types", "gid_attrs/ndevs"):
+                (port / directory / "3").rename(port / directory / "6")
+            self.assertNotEqual(qualify_rank.gid_snapshot(interfaces, False)[1], digest)
+            addresses.clear()
+            with self.assertRaisesRegex(qualify_rank.QualificationError, "no common usable"):
+                qualify_rank.gid_snapshot(interfaces, False)
 
     def test_numbered_and_unnumbered_ranks_use_the_factory_memlock_profile(self):
         mappings = [("net0", "hca0"), ("net1", "hca1")]
         for linklocal in (False, True):
             with self.subTest(linklocal=linklocal), patch.dict(os.environ, {}, clear=True), \
-                    patch.object(qualify_rank, "linklocal_profiles", return_value={1: 7}), \
+                    patch.object(qualify_rank, "gid_snapshot", return_value=({1: 7} if linklocal else {2: None}, "e" * 64)), \
                     patch.object(qualify_rank, "Path", return_value=self.root), tempfile.TemporaryFile() as debug:
-                version, index = qualify_rank.configure_transport(
+                version, index, fingerprint = qualify_rank.configure_transport(
                     {"linklocal": linklocal, "roce_versions": [1, 2]}, mappings, debug)
                 self.assertEqual((version, index), (1, 7) if linklocal else (2, None))
+                self.assertEqual(fingerprint, "e" * 64)
                 self.assertEqual(os.environ["NCCL_NET"], "IB")
                 self.assertEqual(os.environ["NCCL_BUFFSIZE"], "262144")
                 self.assertEqual(os.environ["NCCL_PROTO"], "Simple")

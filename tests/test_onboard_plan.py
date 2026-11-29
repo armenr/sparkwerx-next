@@ -171,7 +171,7 @@ class OnboardPlanTests(unittest.TestCase):
             action = os.environ["SPARK_TEST_ACTION"]
             environment_apply = action == "apply" and command == "python3 - apply"
             environment_status = command == "python3 - status"
-            workload = action in ("apply", "qualify") and command == "python3 -u -"
+            workload = command == "python3 -u -"
             if command != expected_probe and not environment_apply and not environment_status and not workload:
                 sys.exit("unexpected command for the fixture transport")
             # Parse the shipped program to catch truncation without executing it here.
@@ -204,9 +204,11 @@ class OnboardPlanTests(unittest.TestCase):
                                key=lambda path: path["pci_bdf"])
                 assert request["paths"] == paths and request["linklocal"] is True
                 assert request["nccl_version"] == 23207
+                digest = hashlib.sha256((peer + response.get("gid_fixture", "initial")).encode()).hexdigest()
                 if request.get("probe_roce"):
-                    print(json.dumps({"result": {"roce_versions": [1, 2]}}))
+                    print(json.dumps({"result": {"roce_versions": [1, 2], "gid_fingerprint": digest}}))
                     sys.exit(0)
+                assert action in ("apply", "qualify")
                 token = base64.b64encode(bytes(range(128))).decode()
                 if rank == 0:
                     print(json.dumps({"id": token, "roce_version": 1}), flush=True)
@@ -215,7 +217,8 @@ class OnboardPlanTests(unittest.TestCase):
                 record = {"rank": rank, "verified_elements": 1048576, "bytes": 4194304,
                           "gpu": response["gpu_digest"], "cuda_runtime": 13000, "cuda_driver": 13000,
                           "iterations": 8, "seconds": 0.02, "nccl_version": 23207,
-                          "transport": "NET/IB", "roce_version": 1, "gid_index": rank, "channels": {"send": 1, "receive": 1},
+                          "transport": "NET/IB", "roce_version": 1, "gid_index": rank, "gid_fingerprint": digest,
+                          "channels": {"send": 1, "receive": 1},
                           "roce_tx_rx_bytes": {path["roce"]: [16777216, 16777216] for path in paths}}
                 print(json.dumps({"result": record}))
                 sys.exit(0)
@@ -653,11 +656,18 @@ class OnboardPlanTests(unittest.TestCase):
         self.assert_plan(report, "no-change")
         self.assertIn("Qualification record for this boot and setup: present", report)
 
+        self.peers[PILOT]["gid_fixture"] = "changed-on-same-boot"
+        code, report = self.cli(PILOT, SIBLING)
+        self.assertEqual(code, 0, report)
+        self.assertIn("Qualification record for this boot and setup: absent", report)
+        del self.peers[PILOT]["gid_fixture"]
+
         self.environment_receipt(PILOT).write_text("e" * 64)
         code, report = self.cli(PILOT, SIBLING)
         self.assertEqual(code, 0, report)
         self.assert_plan(report, "no-change")
         self.assertIn("Qualification record for this boot and setup: absent", report)
+        self.assert_existing_fabric_calls(environment=("status",))
 
     def test_unreadable_user_environment_blocks_overall_plan_without_changing_fabric_plan(self):
         self.cable_pair()

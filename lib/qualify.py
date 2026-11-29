@@ -1,6 +1,8 @@
 """Orchestrate one local GPU check or two independent ranks over Tailscale SSH."""
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 import json
 import math
 from pathlib import Path
@@ -18,15 +20,17 @@ class CheckFailed(Exception):
     pass
 
 
+def worker_input(source, request):
+    # Send the program before EOF so rendezvous data stays off the command line.
+    return (source + "\nserve(json.loads(" + repr(json.dumps(request)) + "))\n").encode()
+
+
 def start_rank(peer, source, request, processes):
     proc = subprocess.Popen(["tailscale", "ssh", peer, "python3 -u -"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     processes.append(proc)
-    # Python reads its entire script before executing it. Leave stdin at EOF before
-    # waiting for the NCCL unique ID. Private rendezvous data stays off the command line.
-    payload = source + "\nserve(json.loads(" + repr(json.dumps(request)) + "))\n"
     try:
-        proc.stdin.write(payload.encode())
+        proc.stdin.write(worker_input(source, request))
     finally:
         proc.stdin.close()
     return proc
@@ -62,6 +66,8 @@ def result_fields(message, rank, paths):
             or type(result.get("seconds")) not in (float, int)
             or not math.isfinite(result["seconds"]) or result["seconds"] <= 0):
         raise CheckFailed("rank did not verify the distributed operation and transport")
+    if not valid_fingerprint(result.get("gid_fingerprint")):
+        raise CheckFailed("rank did not report the GID fingerprint of its eligible transport paths")
     version = result.get("roce_version")
     index = result.get("gid_index")
     if type(version) is not int or version not in (1, 2) or "gid_index" not in result:
@@ -86,19 +92,53 @@ def result_fields(message, rank, paths):
     return result
 
 
+def unnumbered_pair(endpoints):
+    if len(endpoints or []) != 2 or any(len(rows) != 2 for rows in endpoints):
+        raise CheckFailed("two inspected interfaces per rank are required")
+    addresses = [row.get("ipv4") for rows in endpoints for row in rows]
+    if not all(isinstance(group, list) for group in addresses) or len({bool(group) for group in addresses}) != 1:
+        raise CheckFailed("inconsistent IPv4 evidence across the two fabric paths")
+    return not addresses[0]
+
+
+def survey_peer(peer, source, rank, paths, linklocal):
+    request = {"rank": rank, "probe_roce": True, "paths": paths, "linklocal": linklocal,
+               "nccl_version": NCCL_VERSION_CODE}
+    proc = subprocess.run(["tailscale", "ssh", peer, "python3 -u -"], input=worker_input(source, request),
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=35)
+    survey = receive(BytesIO(proc.stdout), rank).get("result")
+    versions = survey.get("roce_versions") if isinstance(survey, dict) else None
+    if (proc.returncode or not isinstance(versions, list) or not versions or len(versions) > 2
+            or any(type(v) is not int or v not in (1, 2) for v in versions)
+            or not valid_fingerprint(survey.get("gid_fingerprint"))):
+        raise CheckFailed("rank did not report a usable RoCE GID survey")
+    return survey
+
+
+def valid_fingerprint(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def survey_gid_fingerprints(peers, endpoints):
+    """Read GID eligibility on both nodes without initializing CUDA or NCCL."""
+    try:
+        if len(peers) != 2:
+            return None
+        source = Path(__file__).with_name("qualify_rank.py").read_text()
+        linklocal = unnumbered_pair(endpoints)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            probes = [executor.submit(survey_peer, peer, source, rank, endpoints[rank], linklocal)
+                      for rank, peer in enumerate(peers)]
+            return [probe.result()["gid_fingerprint"] for probe in probes]
+    except (CheckFailed, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None
+
+
 def run(peers, endpoints):
     source = Path(__file__).with_name("qualify_rank.py").read_text()
     pair = len(peers) == 2
     paths = endpoints if pair else [None]
-    linklocal = False
-    if pair:
-        if len(endpoints or []) != 2 or any(len(rows) != 2 for rows in endpoints):
-            raise CheckFailed("two inspected interfaces per rank are required")
-        families = {isinstance(row.get("ipv4"), list) and bool(row["ipv4"])
-                    for rows in endpoints for row in rows}
-        if len(families) != 1 or any(not isinstance(row.get("ipv4"), list) for rows in endpoints for row in rows):
-            raise CheckFailed("inconsistent IPv4 evidence across the two fabric paths")
-        linklocal = not families.pop()
+    linklocal = pair and unnumbered_pair(endpoints)
     processes = []
     results = [None] * len(peers)
     deadline = time.monotonic() + 180
@@ -108,17 +148,7 @@ def run(peers, endpoints):
         if linklocal:
             # Survey the sibling before rank 0 enters collective initialization.
             # The sibling checks its selected GID again when it starts its rank.
-            probe = start_rank(peers[1], source, {"rank": 1, "probe_roce": True, "paths": paths[1],
-                                                   "linklocal": True, "nccl_version": NCCL_VERSION_CODE}, processes)
-            ready, _, _ = select.select([probe.stdout], [], [], max(0, deadline - time.monotonic()))
-            if not ready:
-                raise CheckFailed("timed out inspecting the sibling RoCE GID profiles")
-            survey = receive(probe.stdout, 1).get("result")
-            versions = survey.get("roce_versions") if isinstance(survey, dict) else None
-            if (not isinstance(versions, list) or not versions or len(versions) > 2
-                    or any(type(v) is not int or v not in (1, 2) for v in versions)
-                    or probe.wait(timeout=max(0, deadline - time.monotonic()))):
-                raise CheckFailed("sibling did not report usable RoCE versions")
+            versions = survey_peer(peers[1], source, 1, paths[1], linklocal)["roce_versions"]
         zero = start_rank(peers[0], source, {"rank": 0, "paths": paths[0], "linklocal": linklocal,
                                             "nccl_version": NCCL_VERSION_CODE, "roce_versions": versions}, processes)
         pending = {zero.stdout: 0}
