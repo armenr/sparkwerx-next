@@ -62,12 +62,14 @@ class SetupTests(unittest.TestCase):
         self.facts = {FIRST: hardware(FIRST, 1), JOIN: hardware(JOIN, 2)}
         self.gids = {FIRST: "8" * 64, JOIN: "9" * 64}
         self.local = FIRST
+        self.on_spark = True
         self.denied = set()
         self.fail_collective = False
         self.fail_gpu = False
         self.fail_accept = None
         self.events = []
         self.ready_runtimes = set()
+        self.runtime_fingerprints = {FIRST: "f" * 64, JOIN: "f" * 64}
         self.provider_roles = set()
 
     def env(self, endpoint):
@@ -98,7 +100,10 @@ class SetupTests(unittest.TestCase):
 
     def runtime(self, target, bundle=None):
         self.events.append(("inspect-runtime", target))
-        return ("no-change", "f" * 64) if self.endpoint(target) in self.ready_runtimes else ("changes", None)
+        endpoint = self.endpoint(target)
+        if endpoint in self.ready_runtimes:
+            return "no-change", self.runtime_fingerprints[endpoint]
+        return "changes", None
 
     def apply_provider(self, role):
         self.events.append(("provider", role))
@@ -129,9 +134,34 @@ class SetupTests(unittest.TestCase):
             on_success(ranks)
         return 0
 
+    def survey_gids(self, targets, endpoints):
+        self.events.append(("survey", tuple(targets)))
+        return [self.gids[self.endpoint(target)] for target in targets]
+
     def state(self, endpoint):
         path = self.homes[endpoint] / "state/sparkwerx/setup.json"
         return json.loads(path.read_text()) if path.is_file() else None
+
+    def patch_boundaries(self, stack):
+        # Every actual provider command, local hardware probe and SSH process must have a fixture.
+        stack.enter_context(patch("subprocess.Popen", side_effect=AssertionError("unexpected process")))
+        stack.enter_context(patch("lib.transport.inspect", side_effect=self.inspect))
+        stack.enter_context(patch("lib.standalone.inspect_environment", side_effect=self.runtime))
+        stack.enter_context(patch("lib.standalone.configure", side_effect=self.configure))
+        stack.enter_context(patch("lib.qualify.qualify", side_effect=self.qualify))
+        stack.enter_context(patch("lib.qualify.survey_gid_fingerprints", side_effect=self.survey_gids))
+        stack.enter_context(patch("lib.setup_providers.plan", side_effect=self.provider_plan))
+        stack.enter_context(patch("lib.setup_providers.apply", side_effect=self.apply_provider))
+        stack.enter_context(patch("lib.setup_providers.local_destination", return_value=self.local))
+        stack.enter_context(patch("lib.setup_state.request", side_effect=self.state_request))
+
+    def membership(self, authorized_peer=None):
+        from lib.setup import membership_observation
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, self.env(self.local)))
+            stack.enter_context(redirect_stdout(StringIO()))
+            self.patch_boundaries(stack)
+            return membership_observation(authorized_peer)
 
     def run_cli(self, *args, answers=None):
         output = StringIO()
@@ -141,18 +171,8 @@ class SetupTests(unittest.TestCase):
             stack.enter_context(patch.object(sys, "stdin", Terminal() if answers is not None else StringIO()))
             stack.enter_context(redirect_stdout(output))
             stack.enter_context(redirect_stderr(output))
-            # Every actual provider command, local hardware probe and SSH process must have a fixture.
-            stack.enter_context(patch("subprocess.Popen", side_effect=AssertionError("unexpected process")))
-            stack.enter_context(patch("lib.transport.inspect", side_effect=self.inspect))
-            stack.enter_context(patch("lib.standalone.inspect_environment", side_effect=self.runtime))
-            stack.enter_context(patch("lib.standalone.configure", side_effect=self.configure))
-            stack.enter_context(patch("lib.qualify.qualify", side_effect=self.qualify))
-            stack.enter_context(patch("lib.qualify.survey_gid_fingerprints",
-                                      side_effect=lambda targets, _: [self.gids[self.endpoint(t)] for t in targets]))
-            stack.enter_context(patch("lib.setup_providers.plan", side_effect=self.provider_plan))
-            stack.enter_context(patch("lib.setup_providers.apply", side_effect=self.apply_provider))
-            stack.enter_context(patch("lib.setup_providers.local_destination", return_value=self.local))
-            stack.enter_context(patch("lib.setup_state.request", side_effect=self.state_request))
+            self.patch_boundaries(stack)
+            stack.enter_context(patch("lib.commission.on_local_spark", return_value=self.on_spark))
             if answers is not None:
                 responses = iter(answers)
 
@@ -223,6 +243,17 @@ class SetupTests(unittest.TestCase):
         self.assertGreaterEqual(len(prompts), 2)
         self.assertRegex(prompts[-1].lower(), r"apply|confirm|proceed|continue")
         self.assertFalse(any(event[0] in ("runtime", "provider", "qualify") for event in self.events))
+        self.assertEqual(snapshot(self.root), original)
+
+    def test_bare_workstation_displays_fleet_commands_without_starting_local_setup(self):
+        self.local = FLEET
+        self.on_spark = False
+        original = snapshot(self.root)
+        code, output = self.run_cli(answers=[])
+        self.assertEqual(code, 0, output)
+        self.assertIn("onboard", output)
+        self.assertIn("cluster join", output)
+        self.assertEqual(self.events, [])
         self.assertEqual(snapshot(self.root), original)
 
     def test_standalone_grows_to_first_locally_and_reuses_cluster_identity(self):
@@ -395,6 +426,58 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(any(event[0] == "qualify" or event[-1] == "accept" for event in self.events))
         self.assertEqual(self.state(FIRST), first)
         self.assertIsNone(self.state(JOIN)["proof"])
+
+    def test_firmware_observes_only_a_verified_current_local_baseline(self):
+        self.assertEqual(self.membership()["mode"], "unknown")
+        code, output = self.run_cli("setup", "--apply", "--role", "standalone")
+        self.assertEqual(code, 0, output)
+        known = self.membership()
+        self.assertEqual((known["mode"], known["local_gpu"]), ("standalone", self.facts[FIRST]["gpu_digest"]))
+        self.assertIsNone(known["destination"])
+        self.runtime_fingerprints[FIRST] = "c" * 64
+        self.assertEqual(self.membership()["mode"], "unknown")
+        self.runtime_fingerprints[FIRST] = "f" * 64
+        self.facts[FIRST]["boot_digest"] = "e" * 64
+        self.assertEqual(self.membership()["mode"], "unknown")
+        self.fail_gpu = True
+        code, _ = self.run_cli("setup", "--apply")
+        self.assertNotEqual(code, 0)
+        self.assertFalse(self.state(FIRST)["ready"])
+        self.assertEqual(self.membership()["mode"], "unknown")
+
+    def test_firmware_verifies_both_member_receipts_using_only_an_independently_supplied_peer(self):
+        first = self.stage_assisted_join()
+        self.events.clear()
+        self.assertEqual(self.membership(FIRST)["mode"], "unknown")
+        self.assertFalse(any(event[1] == FIRST for event in self.events))
+        self.facts[FIRST]["boot_digest"] = "b" * 64
+        self.runtime_fingerprints[FIRST] = "c" * 64
+        code, output = self.assisted("apply")
+        self.assertEqual(code, 0, output)
+        self.local = JOIN
+        self.events.clear()
+        unavailable = self.membership()
+        self.assertEqual(unavailable["mode"], "unknown")
+        self.assertTrue(all(value is None for key, value in unavailable.items() if key != "mode"))
+        self.assertTrue(all(event[0] in ("inspect", "inspect-runtime") and event[1] == LOCAL
+                            for event in self.events))
+        original = snapshot(self.root)
+        self.assertEqual(self.membership(FIRST),
+                         {"role": "join", "mode": "pair", "cluster": first["cluster"],
+                          "local_gpu": self.facts[JOIN]["gpu_digest"], "peer_gpu": first["gpu"],
+                          "destination": FIRST})
+        self.assertEqual(snapshot(self.root), original)
+        # Keep the accepted bytes intact while the remote member reboots.
+        boot = self.facts[FIRST]["boot_digest"]
+        self.facts[FIRST]["boot_digest"] = "d" * 64
+        self.assertEqual(self.membership(FIRST)["mode"], "unknown")
+        self.facts[FIRST]["boot_digest"] = boot
+        # Restore hardware observations and change only the first member's saved receipt.
+        receipt, = (self.homes[FIRST] / "state/sparkwerx/fabric").glob("*.json")
+        changed = json.loads(receipt.read_text())
+        changed["qualified_at"] = "2000-01-01T00:00:00+00:00"
+        receipt.write_text(json.dumps(changed))
+        self.assertEqual(self.membership(FIRST)["mode"], "unknown")
 
     def test_join_handoff_rejects_first_gpu_mismatch(self):
         first = self.first()
