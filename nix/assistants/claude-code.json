@@ -1,0 +1,10 @@
+{
+  "version": "2.1.326",
+  "platforms": {
+    "linux-arm64": {
+      "binary": "claude.zst",
+      "checksum": "d5ca836da289593d5ebfc6bac21fa7954ad66f1eaf22f9860916ec0608d1ed2e",
+      "size": 132819275
+    }
+  }
+}

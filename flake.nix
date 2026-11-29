@@ -1,9 +1,11 @@
 {
-  description = "SparkWerx workstation operator and GB10 collective runtime";
+  description = "SparkWerx local provisioning, fleet administration and GB10 runtimes";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+  inputs.home-manager.url = "github:nix-community/home-manager/5f5abf5eb8de62d954232f3797b5bf4505656b91";
+  inputs.home-manager.inputs.nixpkgs.follows = "nixpkgs";
 
-  outputs = { nixpkgs, ... }:
+  outputs = { self, nixpkgs, home-manager, ... }:
     let
       inherit (nixpkgs) lib;
       release = builtins.fromJSON (builtins.readFile ./nix/release.json);
@@ -12,7 +14,16 @@
         "aarch64-linux"
         "x86_64-linux"
       ];
-      operatorFor = system: nixpkgs.legacyPackages.${system}.callPackage ./nix/operator.nix { };
+      operatorFor = system: nixpkgs.legacyPackages.${system}.callPackage ./nix/operator.nix {
+        releaseSource = self.outPath;
+      };
+      userPackages = import nixpkgs {
+        system = "aarch64-linux";
+        config.allowUnfreePredicate = p:
+          builtins.elem (lib.getName p) [ "chatgpt" "claude-code" "claude-desktop" ];
+      };
+      claudeCode = userPackages.callPackage ./nix/assistants/claude-code.nix { };
+      mkUserEnvironment = import ./nix/userland { inherit nixpkgs home-manager; };
       capability = lib.concatStringsSep "." (builtins.match "sm_([1-9][0-9]*)([0-9])" release.nccl.cudaArch);
       # Evaluate the NVIDIA license and architecture settings only for the GB10 runtime.
       gpuPackages = import nixpkgs {
@@ -28,6 +39,7 @@
     in
     assert release.schemaVersion == 1;
     {
+      lib = { inherit mkUserEnvironment; };
       packages = eachSystem (system: rec {
         sparkwerx = operatorFor system;
         default = sparkwerx;
@@ -35,6 +47,8 @@
       } // lib.optionalAttrs (system == "aarch64-linux") {
         inherit nccl;
         nccl-portable = ncclPortable;
+        claude-code = claudeCode;
+        user-environment = (mkUserEnvironment { }).package;
       });
 
       apps = eachSystem (system: rec {
@@ -61,6 +75,7 @@
         } // lib.optionalAttrs (system == "aarch64-linux") {
           nccl = gpuPackages.callPackage ./nix/check-nccl.nix { inherit nccl release; };
           nccl-portable = ncclPortable;
+          user-environment = import ./nix/userland/check.nix { inherit pkgs mkUserEnvironment; };
         });
     };
 }

@@ -1,4 +1,4 @@
-{ lib, stdenvNoCC, python3 }:
+{ lib, stdenvNoCC, python3, releaseSource }:
 
 stdenvNoCC.mkDerivation {
   name = "sparkwerx";
@@ -8,6 +8,7 @@ stdenvNoCC.mkDerivation {
       ../sparkwerx
       (lib.fileset.fileFilter (file: file.hasExt "py") ../lib)
       ./release.json
+      (lib.fileset.fileFilter (file: file.hasExt "py" || file.hasExt "json") ./userland)
     ];
   };
   nativeBuildInputs = [ python3 ];
@@ -17,6 +18,7 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
     mkdir -p "$out/bin" "$out/share/sparkwerx"
     cp -R sparkwerx lib nix "$out/share/sparkwerx/"
+    ln -s ${releaseSource} "$out/share/sparkwerx/release-source"
     patchShebangs "$out/share/sparkwerx/sparkwerx"
     ln -s "$out/share/sparkwerx/sparkwerx" "$out/bin/sparkwerx"
     runHook postInstall
