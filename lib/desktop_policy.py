@@ -14,12 +14,16 @@ APPS = {"chatgpt", "claude-desktop"}
 
 def observe(output, action="plan", *, sudo=False):
     argv = [str(output / "bin/sparkwerx-desktop-policy"), action]
+    noninteractive = sudo and not sys.stdin.isatty()
     if sudo:
-        argv = ["/usr/bin/sudo", "--", *argv]
-    # Only the helper's JSON goes through a pipe. sudo uses the caller's
-    # terminal; the wizard never handles a password.
+        argv = ["/usr/bin/sudo", *(["-n"] if noninteractive else []), "--", *argv]
+    # This always acts on this Spark. An SSH login can supply a terminal.
+    # Only the helper's JSON goes through a pipe; credentials stay with sudo.
     result = subprocess.run(argv, stdout=subprocess.PIPE, text=True)
     if not result.stdout.strip():
+        if result.returncode and noninteractive:
+            raise ValueError("Desktop policy verification needs administrator access. "
+                             "Use an interactive terminal on this Spark or existing noninteractive sudo authorization.")
         raise ValueError(f"Desktop policy {action} returned no evidence (exit {result.returncode}).")
     data = json.loads(result.stdout)
     if not isinstance(data, dict):
@@ -77,16 +81,12 @@ def plan():
 
 def apply():
     try:
-        if any(os.environ.get(name) for name in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")):
-            raise ValueError("Run desktop policy setup from the Spark's local session.")
         with setup_artifacts.realize(OUTPUT) as output:
             state = observe(output)
             if state in ("no-change", "unrestricted"):
                 print("Desktop policies need no changes.")
                 return 0
             sudo = os.geteuid() != 0
-            if sudo and not sys.stdin.isatty():
-                raise ValueError("Open a terminal on the Spark to authorize the desktop policy check or activation.")
             if state == "unverified":
                 print("Check the loaded desktop profiles with local administrator access.", flush=True)
                 state = observe(output, sudo=sudo)

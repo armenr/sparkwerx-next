@@ -50,6 +50,8 @@ class DesktopPolicyAdapterTests(unittest.TestCase):
             self.assertTrue(self.retained)
         self.commands.append(argv)
         data = self.pending.pop(0)
+        if data is None:
+            return subprocess.CompletedProcess(argv, 1, "")
         code = int(isinstance(data, dict) and data.get("status") == "insufficient")
         return subprocess.CompletedProcess(argv, code, json.dumps(data))
 
@@ -107,12 +109,24 @@ class DesktopPolicyAdapterTests(unittest.TestCase):
             self.assertEqual(adapter.apply(), 1)
         self.assertEqual(self.commands, [[HELPER, "plan"]] * 4)
 
-    def test_no_terminal_or_remote_apply_never_elevates(self):
-        self.pending = [report("changes", disk="staged", loaded=None)]
+    def test_noninteractive_sudo_uses_existing_authorization(self):
+        self.env["SSH_CONNECTION"] = "test session"
+        self.pending = [report("changes", disk="staged", loaded=None), report("applied"), report(loaded=None)]
+        self.tty.return_value = False
+        self.assertEqual(adapter.apply(), 0)
+        self.assertEqual(self.commands, [[HELPER, "plan"], ["/usr/bin/sudo", "-n", "--", HELPER, "apply"], [HELPER, "plan"]])
+
+    def test_noninteractive_denial_reports_how_to_authorize(self):
+        self.pending = [report(loaded=None), None]
         self.tty.return_value = False
         self.assertEqual(adapter.apply(), 1)
-        self.realize.reset_mock()
-        self.env["SSH_CONNECTION"] = "remote"
-        self.assertEqual(adapter.apply(), 1)
-        self.realize.assert_not_called()
-        self.assertEqual(self.commands, [[HELPER, "plan"]])
+        self.assertIn("interactive terminal", self.output.getvalue())
+        self.assertEqual(self.commands, [[HELPER, "plan"], ["/usr/bin/sudo", "-n", "--", HELPER, "plan"]])
+
+    def test_authenticated_ssh_terminal_and_automation_can_verify_current_node(self):
+        self.env["SSH_CONNECTION"] = "test session"
+        self.pending = [report(loaded=None), report(), report()]
+        self.assertEqual(adapter.apply(), 0)
+        self.tty.return_value = False
+        self.assertEqual(adapter.apply(), 0)
+        self.assertEqual(self.commands, [[HELPER, "plan"], ["/usr/bin/sudo", "--", HELPER, "plan"], [HELPER, "plan"]])
