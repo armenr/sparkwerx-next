@@ -250,7 +250,6 @@ class SetupTests(unittest.TestCase):
         else:
             stack.enter_context(patch("lib.setup_providers.plan", side_effect=self.provider_plan))
             stack.enter_context(patch("lib.setup_providers.apply", side_effect=self.apply_provider))
-        stack.enter_context(patch("lib.setup_providers.local_destination", return_value=self.local))
         stack.enter_context(patch("lib.setup_state.request", side_effect=self.state_request))
 
     def patch_provider_system_calls(self, stack):
@@ -865,6 +864,15 @@ class SetupTests(unittest.TestCase):
         first = self.state(FIRST)
         selector = f"{first['cluster']}/{first['gpu']}/1"
         self.assertIn(selector, handoff)
+        self.assertIn("./sparkwerx management handoff", handoff)
+        self.assertIn("Give the verified login to the joining operator", handoff)
+        self.assertNotIn(FIRST, handoff)
+        code, preview = self.run_cli("setup", "--plan")
+        self.assertEqual(code, 0, preview)
+        self.assertIn("./sparkwerx management handoff", preview)
+        self.assertNotIn(first["cluster"], preview)
+        self.assertNotIn(first["gpu"], preview)
+        self.assertNotIn(FIRST, preview)
         self.events.clear()
         code, output = self.request_join(selector)
         self.assertEqual(code, 0, output)
@@ -960,7 +968,8 @@ class SetupTests(unittest.TestCase):
         self.local = FIRST
         code, output = self.run_cli("setup", "--plan")
         self.assertEqual(code, 0, output)
-        self.assertIn(first["cluster"], output)
+        self.assertIn("A cluster ID is recorded for this role.", output)
+        self.assertNotIn(first["cluster"], output)
 
         self.local = JOIN
         replacement = "operator@renamed-first.example.test"

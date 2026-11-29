@@ -109,7 +109,8 @@ def check_node(node):
 
 
 def handoff(state):
-    from . import setup_providers
+    print("On this Spark, run ./sparkwerx management handoff to show the private Unix account, "
+          "assigned DNS name and device ID. Give the verified login to the joining operator.")
     if state.get("partner"):
         print("A sibling is recorded. A live pair check requires both members.")
         return
@@ -121,11 +122,6 @@ def handoff(state):
     if state.get("name"):
         print("Cluster name:", state["name"])
     print("Cluster handoff:", f"{state['cluster']}/{state['gpu']}/{state['port']}")
-    address = setup_providers.local_destination()
-    if address:
-        print("First Spark login:", address)
-    else:
-        print("Use the permitted Unix account and the assigned DNS name from this Spark's enrollment.")
 
 
 def validate_members(first, joining, first_gpu, join_gpu):
@@ -329,7 +325,7 @@ def run_local(args, program, runtime):
     proposed = setup_state.propose_intent(saved, node["gpu_digest"], **fields)
     print("Selected role:", role)
     if saved and saved.get("cluster"):
-        print("Recorded cluster ID:", saved["cluster"])
+        print("A cluster ID is recorded for this role.")
         print("Recorded QSFP socket:", saved["port"])
     if proposed.get("partner"):
         print("A previous pair membership exists. Current health requires live verification of both members.")
@@ -353,7 +349,9 @@ def run_local(args, program, runtime):
             pair = join_pair(contact, LOCAL, "plan", program, proposed=proposed, runtime=runtime)
             return pair or int(overall == "insufficient")
         if role == "first" and overall == "no-change":
-            handoff(saved)
+            print("For the private first-member login, run ./sparkwerx management handoff on this Spark.")
+            if not saved.get("partner"):
+                print("Repeat setup with --apply to verify the first member and show its cluster handoff.")
         return int(overall == "insufficient")
     if args.action is None:
         if role == "join":

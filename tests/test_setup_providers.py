@@ -1,5 +1,4 @@
 from contextlib import ExitStack
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -74,17 +73,6 @@ class SetupBaselineTests(unittest.TestCase):
             install.return_value = 1
             self.assertEqual(providers.apply("join", cluster_only=True), 1)
             enroll.assert_called_once_with()
-
-    def test_handoff_uses_this_accounts_actual_enrollment(self):
-        with (patch.object(providers.management_local, "inspect", return_value={"status": "no-change"}),
-              patch.object(providers.management_local, "tailscale_cli", return_value="/managed/tailscale"),
-              patch.object(providers.management_local, "query") as query,
-              patch.object(providers.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="alice", pw_uid=1001))):
-            query.return_value = {"BackendState": "Running", "Self": {"ID": "n1234", "DNSName": "a.example.ts.net."}}
-            self.assertEqual(providers.local_destination(), "alice@a.example.ts.net")
-            query.assert_called_once_with("/managed/tailscale", "status", "--json", "--peers=false")
-            query.return_value["BackendState"] = "NeedsLogin"
-            self.assertIsNone(providers.local_destination())
 
 
 if __name__ == "__main__":
