@@ -5,11 +5,11 @@ SparkWerx sets up a standalone NVIDIA DGX Spark or a directly connected pair. At
 ```sh
 git clone https://github.com/armenr/sparkwerx-next.git
 cd sparkwerx-next
-git checkout --detach eb83947147e7c4d6c568535b79f831390b666275
+git checkout --detach 20946b95da069f3bf92dc410273d61fb048c17c0
 ./sparkwerx
 ```
 
-The checkout above selects the integrated commissioning revision tested on the recovered pair. Choose **standalone**, **first cluster member**, or **join an existing cluster**. You can preview a role without applying changes, for example with `./sparkwerx setup --plan --role standalone`. Use `--cluster-only` to reproduce the qualified cluster scope. The first member gives you a cluster ID and login to use on the joining Spark. A joint GPU test verifies the cable before SparkWerx records the pair. [Operator journeys](docs/operator-journeys.md) · [Managed software inventory](docs/software-inventory.md)
+The checkout above selects the integrated commissioning revision tested on the recovered pair. Choose **standalone**, **first cluster member**, or **join an existing cluster**. You can preview a role without applying changes, for example with `./sparkwerx setup --plan --role standalone`. Use `--cluster-only` to reproduce the qualified cluster scope. The first member gives you the cluster handoff. Run `./sparkwerx management handoff` at its console to obtain its private login. On an authorized workstation, `./sparkwerx management verify` checks the actual remote account and device against the console values. A joint GPU test verifies the cable before SparkWerx records the pair. [Operator journeys](docs/operator-journeys.md) · [Managed software inventory](docs/software-inventory.md)
 
 **Remote fleet administration is also supported.** From a checkout on your Mac or Linux workstation, use Nix and your existing Tailscale login. The following workflow is implemented and hardware-tested. Supply one destination for a standalone Spark or both destinations for a pair. [Onboarding guide](docs/cluster-onboarding.md)
 
@@ -23,7 +23,7 @@ A standalone Spark uses its factory CUDA and cuBLAS installation for the local G
 
 ## Current work
 
-**Selected next work:** From the Spark's console, reproduce the private management handoff and verify the intended Unix account and device from a workstation with no saved LAN address. In parallel, fix the failed full-setup transition that clears a working member's cluster readiness. Both can be exercised on fixtures before the next physical graphical installation. [First contact](https://github.com/armenr/sparkwerx-next/issues/10) · [Graphical baseline](https://github.com/armenr/sparkwerx-next/issues/3) · [Review findings and test order](docs/delivery-proposal.md#after-the-physical-cold-rejoin)
+The verified checkout above includes the private first-contact commands and protects existing cluster readiness when full setup refuses a conflicting account file. Its physical pair run verified both GPUs and ended with a zero-change join plan. First contact from fresh stock media, installation and login to the complete graphical baseline, and physical firmware maintenance each have separate acceptance. [Commissioning evidence](docs/qualification.md#enrolled-pair-and-full-setup-refusal) · [First contact](https://github.com/armenr/sparkwerx-next/issues/10) · [Graphical baseline](https://github.com/armenr/sparkwerx-next/issues/3)
 
 The v1 baseline starts on a factory-fresh Spark after NVIDIA first boot. Preserve factory GNOME and its settings, add Hyprland and Noctalia login choices, and manage the selected CLI and desktop applications through Nix. First-run setup and periodic maintenance check vendor firmware. [Graphical v1 acceptance](https://github.com/armenr/sparkwerx-next/issues/3) · [Effective inventory](docs/software-inventory.md#selected-for-v1) · [Post-v1 headless and accelerated remote desktop](https://github.com/armenr/sparkwerx-next/issues/7)
 
