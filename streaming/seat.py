@@ -1,6 +1,7 @@
 """Read the current attached graphical seat and enrolled Tailscale interface."""
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from ipaddress import IPv4Address, IPv4Network
 import json
 import os
@@ -34,13 +35,35 @@ class Seat:
 
 
 def tailscale_address():
-    status = json.loads(run(require_tailscale(), "status", "--json"))
-    require(status.get("BackendState") == "Running" and status.get("Self", {}).get("Online") is True,
-            "Tailscale is not online")
+    status = json.loads(run(require_tailscale(), "status", "--json", "--peers=false"))
+    require(isinstance(status, dict) and status.get("BackendState") == "Running" and status.get("TUN") is True
+            and status.get("HaveNodeKey") is True and not status.get("AuthURL"),
+            "Tailscale needs a running, authorized node with a kernel tunnel")
+    node = status.get("Self")
+    tailnet = status.get("CurrentTailnet")
+    # v1.104.7 sets Self.Online from GetInPollNetMap(). The local netmap can
+    # still authorize and route traffic while the control long-poll reconnects.
+    require(isinstance(node, dict) and node.get("InNetworkMap") is True and isinstance(node.get("ID"), str)
+            and node["ID"].strip() and isinstance(tailnet, dict) and isinstance(tailnet.get("Name"), str)
+            and tailnet["Name"].strip(), "Tailscale has no current local node and tailnet assignment")
+    require(node.get("Expired", False) is False, "the local Tailscale node key has expired")
+    if "KeyExpiry" in node:
+        expiry = node["KeyExpiry"]
+        require(isinstance(expiry, str), "invalid local Tailscale node key expiry")
+        try:
+            expires = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError("invalid local Tailscale node key expiry") from None
+        require(expires.tzinfo is not None and expires > datetime.now(timezone.utc),
+                "the local Tailscale node key is expired or has no valid expiry timezone")
+    assigned = status.get("TailscaleIPs")
+    self_ips = node.get("TailscaleIPs")
+    require(isinstance(assigned, list) and isinstance(self_ips, list), "Tailscale has no assigned addresses")
     link, = json.loads(run("/usr/sbin/ip", "-j", "-4", "address", "show", "dev", "tailscale0"))
-    require(link.get("ifname") == "tailscale0", "Tailscale interface is unavailable")
-    addresses = {row["local"] for row in link["addr_info"] if row.get("family") == "inet"}
-    valid = [address for address in status["Self"]["TailscaleIPs"] if address in addresses
+    require(isinstance(link, dict) and link.get("ifname") == "tailscale0" and "UP" in (link.get("flags") or []),
+            "Tailscale interface is unavailable or down")
+    addresses = {row["local"] for row in link["addr_info"] if row.get("family") == "inet" and row.get("scope") == "global"}
+    valid = [address for address in addresses if address in assigned and address in self_ips
              and IPv4Address(address) in IPv4Network("100.64.0.0/10")]
     require(len(valid) == 1, "expected one enrolled IPv4 address on tailscale0")
     return valid[0]
