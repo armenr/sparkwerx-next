@@ -4,7 +4,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from .graphics import factory_environment, require
+from .graphics import factory_environment, require, require_greeter_kms
 from .runtime import managed_child
 
 
@@ -20,7 +20,9 @@ def main(upstream, greeter, compositor, gbm, drm):
     ) as directory:
         path = Path(directory)
         devices, variables = factory_environment(
-            path / "driver", {"libgbm.so.1": gbm, "libdrm.so.2": drm}
+            path / "driver",
+            {"libgbm.so.1": gbm, "libdrm.so.2": drm},
+            devices=require_greeter_kms(),
         )
         env = dict(
             os.environ,
