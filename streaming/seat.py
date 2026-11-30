@@ -69,6 +69,44 @@ def tailscale_address():
     return valid[0]
 
 
+def user_manager_display(identifier, uid):
+    """Associate GNOME's shared user-manager process with one graphical login."""
+    def properties(action, name, *fields):
+        raw = run("/usr/bin/loginctl", action, name, "--all", *(f"--property={field}" for field in fields))
+        return dict(row.split("=", 1) for row in raw.splitlines() if "=" in row)
+
+    for _ in range(2):
+        user = properties("show-user", str(uid), "Display", "Sessions")
+        sessions = set(user.get("Sessions", "").split())
+        display = user.get("Display")
+        if identifier not in sessions or display not in ("", identifier):
+            return False
+        sessions.remove(identifier)
+        if not sessions:
+            return True
+        if display != identifier:
+            return False
+        try:
+            for other in sessions:
+                if not re.fullmatch(r"[a-zA-Z0-9]+", other):
+                    return False
+                info = properties("show-session", other, "Id", "User", "Type", "Remote", "Seat", "Class")
+                if info.get("Id") != other or info.get("User") != str(uid):
+                    return False
+                if info.get("Type") == "tty":
+                    continue
+                if (info.get("Type") == "unspecified" and info.get("Seat") == ""
+                        and (info.get("Remote") == "yes" or info.get("Class") in ("manager", "manager-early", "background"))):
+                    continue
+                return False
+            return True
+        except ValueError:
+            # An SSH session may disappear between the user snapshot and show-session.
+            # Re-read the complete list once; an unclassified survivor still holds capture.
+            continue
+    return False
+
+
 def compositor_environment(identifier, uid, root=Path("/")):
     """Look for a shipped compositor in this specific login's scope or user unit."""
     direct = f"/user.slice/user-{uid}.slice/session-{identifier}.scope"
@@ -96,8 +134,7 @@ def compositor_environment(identifier, uid, root=Path("/")):
                 member = session == identifier.encode()
                 if not session and family == "gnome" and any(g.startswith(user + "session.slice/") for g in groups):
                     # GNOME can run under the user's systemd manager without a session ID.
-                    sessions = run("/usr/bin/loginctl", "show-user", str(uid), "-p", "Sessions", "--value").split()
-                    member = sessions == [identifier]
+                    member = user_manager_display(identifier, uid)
             if member:
                 keys = ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
                 observed = {key: os.fsdecode(env.get(key.encode(), b"")) for key in keys}
