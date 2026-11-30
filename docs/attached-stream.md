@@ -25,6 +25,12 @@ The controller follows the default GDM greeter and supported logins on physical 
 
 The controller exposes `libcuda.so.1`, `libnvidia-encode.so.1` and its dependency `libnvcuvid.so.1` from the running factory driver in the service’s graphics library directory. It uses the matching NVIDIA EGL/GBM libraries and pinned Nix libraries from the session bridge.
 
+### If Moonlight returns 404 when opening Desktop
+
+On the physical Wayland pilot, Moonlight's launch request reached Sunshine. The client reported “Failed to start the specified application” and the server logged `Couldn't find app with ID`. Earlier in that same worker's startup, `No such node (env)` identified an invalid application list. The packaged list now declares an empty `env` object and the `Desktop` application. Apply the corrected controller, reopen the host's application list and launch Desktop using the existing pairing.
+
+Codec discovery is a separate check. Waking the pilot through Mutter activated one CRTC and two framebuffers. Sunshine could then probe HEVC through Vulkan. Its NVENC probe still failed because the factory encoder library required `libnvcuvid.so.1` and that dependency was missing from the service's library path. The revised package includes that exact factory dependency. Check the chosen encoder in the new worker's journal and verify received frames in Moonlight.
+
 ## Configure the attached stream
 
 Read the plan on the host. Administrative read access can be needed to inspect the active greeter’s private Xauthority. If the interim `sparkwerx-sunshine.service` exists, its owner must stop and disable it before adoption. This interrupts the interim stream, so keep an independent administrative connection. On first apply the controller can import its certificate, private key, pairing and admin state. The original files stay in place. New installations create a dedicated identity. Keep that state private.
