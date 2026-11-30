@@ -20,6 +20,7 @@ HERE = Path(__file__).resolve()
 BUNDLE = "/nix/store/" + "0" * 32 + "-sparkwerx-greeter-systemd-fixture"
 BIN = Path(BUNDLE) / "bin"
 EXIT = Path("/run/sparkwerx-test-greeter-exit")
+DISCONNECT = Path("/run/sparkwerx-test-greeter-disconnect")
 GDM = Path("/usr/lib/systemd/system/gdm.service")
 
 
@@ -78,18 +79,19 @@ def rehearse():
     host = Fixture()
     host.systemctl("daemon-reload")
     host.systemctl("start", "gdm.service")
-    for exit_code in (0, 1):
+    for outcome in ("daemon exit 0", "daemon exit 1", "lost UI connection"):
         assert greeter.main(["apply", "--bundle", BUNDLE, "--console-ready"], host) == 0
         record = host.record()
         assert host.frontend_ready(record) and host.timer_waiting(record)
         started = time.monotonic()
-        EXIT.write_text(str(exit_code))
+        trigger = DISCONNECT if outcome == "lost UI connection" else EXIT
+        trigger.write_text(outcome[-1])
         while host.record() and time.monotonic() - started < 45:
             time.sleep(0.25)
         assert host.record() is None and host.vendor()[0] == str(GDM)
         assert not any(os.path.lexists(path) for path in (*greeter.MANAGED, greeter.GCREL))
-        print(f"Daemon exit {exit_code}: factory manager restored in {time.monotonic() - started:.1f}s", flush=True)
-        EXIT.unlink()
+        print(f"{outcome}: factory manager restored in {time.monotonic() - started:.1f}s", flush=True)
+        trigger.unlink()
 
 
 if __name__ == "__main__":
@@ -102,11 +104,17 @@ if __name__ == "__main__":
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(os.environ["XDG_RUNTIME_DIR"] + "/wayland-0")
             listener.listen()
-            child = subprocess.run([str(BIN / "noctalia-greeter"), str(HERE), "client"],
-                                   env=dict(os.environ, WAYLAND_DISPLAY="wayland-0"))
-            sys.exit(child.returncode)
+            child = subprocess.Popen([str(BIN / "noctalia-greeter"), str(HERE), "client"],
+                                     env=dict(os.environ, WAYLAND_DISPLAY="wayland-0"))
+            connection, _ = listener.accept()
+            with connection:
+                sys.exit(child.wait())
     elif action == ["client"]:
-        time.sleep(600)
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(os.environ["XDG_RUNTIME_DIR"] + "/" + os.environ["WAYLAND_DISPLAY"])
+            while not DISCONNECT.exists():
+                time.sleep(0.25)
+        time.sleep(600)  # remain live with the right PID and env but no display connection
     elif not action:
         rehearse()
     else:
