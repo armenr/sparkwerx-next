@@ -49,6 +49,7 @@ class Enrollment(unittest.TestCase):
         self.enterContext(mock.patch.object(fw, "_secure", lambda path, kind:
                                            secure(path, kind) if path.is_relative_to(self.root) else None))
         self.states = {}
+        self.observations = {fw.SERVICE: {"Result": "success"}}
         self.calls = []
         self.needs_reload = set()
         self.unloaded = set()
@@ -67,8 +68,11 @@ class Enrollment(unittest.TestCase):
             loaded = unit.exists() and name not in self.unloaded
             reload = "yes" if name in self.needs_reload else "no"
             state = self.states.get(name, "inactive")
+            fields = args[-1].removeprefix("--property=").split(",")
+            observations = "".join(f"{k}={v}\n" for k, v in self.observations.get(name, {}).items() if k in fields)
             return (f"LoadState={'loaded' if loaded else 'not-found'}\nActiveState={state}\nJob=\n"
-                    f"DropInPaths=\nNeedDaemonReload={reload}\nFragmentPath={unit.resolve() if loaded else ''}\n")
+                    f"DropInPaths=\nNeedDaemonReload={reload}\nFragmentPath={unit.resolve() if loaded else ''}\n"
+                    + observations)
         self.calls.append((action, *args))
         if action == "daemon-reload":
             self.needs_reload.clear()
@@ -182,6 +186,38 @@ class Enrollment(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.cli("enable")
         self.assertFalse(fw.CONFIG.exists())
+
+    def test_status_distinguishes_unrun_timer_and_independent_service_execution(self):
+        cold = self.cli("status")
+        self.assertEqual(cold["observations"], {
+            "timer": {"last_trigger_utc": None, "next_due_utc": None},
+            "service": {"active_state": "inactive", "last_start_utc": None, "last_exit_utc": None, "result": None},
+        })
+        enabled = self.cli("enable")
+        self.assertNotIn("observations", enabled)
+        due = "Mon 2026-11-30 09:00:00 UTC"
+        self.observations[fw.TIMERS[0]] = {"NextElapseUSecRealtime": due}
+        armed = self.cli("status")
+        self.assertEqual({k: v for k, v in armed.items() if k != "observations"}, enabled)
+        self.assertEqual(armed["observations"]["timer"], {"last_trigger_utc": None, "next_due_utc": due})
+        self.assertIsNone(armed["observations"]["service"]["result"])
+        trigger = "Sun 2026-11-29 09:00:00 UTC"
+        self.observations[fw.TIMERS[0]]["LastTriggerUSec"] = trigger
+        start, end = "Sun 2026-11-29 14:00:00.000003 UTC", "Sun 2026-11-29 14:00:01.000100 UTC"
+        self.observations[fw.SERVICE].update(ExecMainStartTimestamp=start)
+        self.states[fw.SERVICE] = "activating"
+        self.assertIsNone(self.cli("status")["observations"]["service"]["result"])
+        self.observations[fw.SERVICE].update(ExecMainExitTimestamp=end, Result="exit-code")
+        self.states[fw.SERVICE] = "failed"
+        self.needs_reload.add(fw.SERVICE)
+        calls = list(self.calls)
+        status = self.cli("status")
+        self.assertFalse(status["current"])
+        self.assertEqual(status["observations"], {
+            "timer": {"last_trigger_utc": trigger, "next_due_utc": due},
+            "service": {"active_state": "failed", "last_start_utc": start, "last_exit_utc": end, "result": "exit-code"},
+        })
+        self.assertEqual(self.calls, calls)
 
     def test_stale_loaded_units_and_missing_service_require_reload(self):
         self.cli("enable")

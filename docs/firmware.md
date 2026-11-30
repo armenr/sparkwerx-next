@@ -39,7 +39,7 @@ Use the reviewed full setup to enroll the pilot. In `firmware schedule status`, 
 ```sh
 loginctl show-session "$XDG_SESSION_ID" -p Active -p Desktop -p Type
 pgrep -a -u "$(id -u)" -f '[s]parkwerx-firmware notify --watch'
-TZ=UTC systemctl show sparkwerx-firmware-check.timer -p LastTriggerUSec -p NextElapseUSecRealtime
+./sparkwerx firmware schedule status
 ```
 
 Before the next firing, monitor just the SparkWerx notification method in the ordinary user's session. When observing delivery at login, start the same monitor from a second terminal belonging to that user before login, using `--address "unix:path=/run/user/$(id -u)/bus"` in place of `--session` if the user bus is already running.
@@ -51,13 +51,13 @@ dbus-monitor --session --profile "type='method_call',interface='org.freedesktop.
 The daily timer is due at 09:00 UTC with one minute of scheduling accuracy. A previous missed firing can run on activation. First enrollment can wait until the next day. After the trigger, compare the service result and the saved report from a second terminal.
 
 ```sh
-TZ=UTC systemctl show sparkwerx-firmware-check.timer -p LastTriggerUSec
-TZ=UTC systemctl show sparkwerx-firmware.service -p Result -p ExecMainStatus \
-  -p ExecMainStartTimestamp -p ExecMainExitTimestamp
+./sparkwerx firmware schedule status
 ./sparkwerx firmware status --json
 ```
 
-Look for a new trigger followed by a successful service exit and an `observed_at` Unix timestamp within the service's run, allowing for whole-second resolution. Record the saved observation and its metadata refresh result when present. Leave the timer on its normal schedule for this measurement.
+In the schedule output, `observations.timer` shows systemd's `last_trigger_utc` and `next_due_utc`. An active timer can have a next due time before its first firing. `observations.service` shows its `active_state`, `last_start_utc`, `last_exit_utc` and `result`. Timestamps are UTC strings or `null` when unavailable. A never-run oneshot has a null result. A completed service can still have `units.service.need_daemon_reload=true`, which makes the enrollment's `current` field false.
+
+The timer and service observations come from separate systemd units. A manual service start can advance the service times independently. An attended refresh can update the saved report independently of either unit. To verify a calendar check, capture the schedule before and after the due time, look for an advanced trigger followed by a successful service exit, and compare the report's `observed_at` Unix timestamp with that interval, allowing for whole-second resolution. Record the metadata refresh result when present. Leave the timer on its normal schedule for this measurement.
 
 For a new offer or other genuine reportable change, record one `Notify` call, confirm the notice on the GNOME desktop, and keep the monitor running for at least 125 more seconds to cover two watcher polls. A healthy `current` report with zero offers and no receipt, deferral or refresh failure can stay silent. An unchanged event already delivered to this account can also stay silent. If monitoring starts after delivery, record the missed observation and retain the user's notification cache for the next event.
 
