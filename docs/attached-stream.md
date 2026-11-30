@@ -88,7 +88,7 @@ The capture worker requires the exact virtual output name. A controller interrup
 
 On the physical pilot, the compositor created a second 2560×1600 output at 60 Hz to the right of HDMI. HDMI retained its 3840×1080 mode at 119.999 Hz, position and scale. A capture of the new output produced a full 2560×1600 RGB frame. The GB10 passed Sunshine’s HEVC NVENC probe for that same named output. The pinned CUDA encoder opens the selected GPU’s primary DRM node for its buffer allocator. The successful probe used the ordinary account, that device and an empty Linux capability set. [Sunshine CUDA device selection](https://github.com/SunshineStream/Sunshine/blob/63d35f702ee9e362e43263742981836ec0710384/src/platform/linux/cuda.cpp#L354-L389)
 
-The deployed controller then created its own 2560×1600 monitor. Umbriel reported an active workspace and shell surfaces on it. The paired Sunshine session selected that exact monitor and used `hevc_nvenc`. Moonlight reported a 2560×1600 stream with a 60 FPS target and selected Apple VideoToolbox HEVC decoding. The first video packet arrived after 100 ms and the first audio packet after 300 ms. These timings measure stream startup.
+The deployed controller then created its own 2560×1600 monitor. Umbriel reported an active workspace and shell surfaces on it. The paired Sunshine session selected that exact monitor and used `hevc_nvenc`. Moonlight reported a 2560×1600 stream with a 60 FPS target and selected Apple VideoToolbox HEVC decoding. The first video packet arrived after 100 ms and the first audio packet after 300 ms. The operator confirmed that the desktop filled the MacBook window at 16:10 and input worked on the new workspace.
 
 ## Verify the physical session and recover
 
