@@ -17,7 +17,7 @@ tailscale ip -4
 
 Expect an enrolled Tailscale IPv4 address and an active connected display. Check the seat’s current session type, connector and mode. For a Wayland user session, KMS capture needs an active framebuffer on the selected GB10 connector. [Physical display checks](local-sessions.md)
 
-Wake the attached display before the first KMS test. On the pilot’s GDM Wayland greeter, HDMI remained connected and NVIDIA modesetting reported `Y` while Mutter had powered the display down. Waking it restored the active CRTC and two framebuffer IDs. Retry capture after the display wakes. In the Sunshine journal, `Found HEVC encoder` gives the encoder that passed validation. A request for `nvenc` can fall back to Vulkan if direct NVENC validation fails. Check the selected encoder and the client’s rendered frames separately. [Pinned encoder selection](https://github.com/SunshineStream/Sunshine/blob/63d35f702ee9e362e43263742981836ec0710384/src/video.cpp#L3320-L3460)
+Wake the attached display before the first KMS test. On the pilot’s GDM Wayland greeter, HDMI remained connected and NVIDIA modesetting reported `Y` while Mutter had powered the display down. Waking it restored the active CRTC and two framebuffer IDs. In the Sunshine journal, `Found HEVC encoder` gives the encoder that passed validation. A request for `nvenc` can fall back to Vulkan if direct NVENC validation fails. Check the selected encoder and the client’s rendered frames separately. [Wake a sleeping display](#wake-a-sleeping-display) · [Pinned encoder selection](https://github.com/SunshineStream/Sunshine/blob/63d35f702ee9e362e43263742981836ec0710384/src/video.cpp#L3320-L3460)
 
 On the pilot the factory GDM Xorg greeter reported 3840×1080 at 120 Hz while its DRM framebuffer was off, even with NVIDIA modesetting `Y`. The interim server passed its HEVC encoder probe. The Mac paired, negotiated HEVC and received Opus audio, then timed out before sustained live video. The first video read stalled. Xorg logged a failed NVIDIA push-buffer allocation and aborted. The kernel reported that it was waiting for GPU progress, and the X display stopped answering ordinary clients. GDM video and input still require a live test. [Attached-desktop delivery #16](https://github.com/armenr/sparkwerx-next/issues/16)
 
@@ -28,6 +28,8 @@ The controller exposes `libcuda.so.1`, `libnvidia-encode.so.1` and its dependenc
 ### If Moonlight returns 404 when opening Desktop
 
 On the physical Wayland pilot, Moonlight's launch request reached Sunshine. The client reported “Failed to start the specified application” and the server logged `Couldn't find app with ID`. Earlier in that same worker's startup, `No such node (env)` identified an invalid application list. The packaged list now declares the required `env` object and uses Sunshine's original Desktop name and artwork. Together they preserve the app ID `881448767` expected by already-paired clients. Apply the corrected controller and open **Desktop** using the existing pairing. [Sunshine's app ID calculation](https://github.com/SunshineStream/Sunshine/blob/63d35f702ee9e362e43263742981836ec0710384/src/process.cpp#L633-L661)
+
+Moonlight 6.1.0 on macOS can initially show a cached list. If the launch still returns 404, leave the paired host online in Moonlight’s GUI through a refresh, usually about 30 seconds. Quit Moonlight normally, then run `/Applications/Moonlight.app/Contents/MacOS/Moonlight list --csv <host>` with the paired host’s name or address. Look for `"Desktop",881448767`. In a paired ARM64 fixture, the shipped server returned that ID from its app list, accepted its launch and returned an encrypted RTSP session URL. [Moonlight’s host polling](https://github.com/moonlight-stream/moonlight-qt/blob/v6.1.0/app/backend/computermanager.cpp#L52-L125)
 
 Codec discovery is a separate check. Waking the pilot through Mutter activated one CRTC and two framebuffers. Sunshine could then probe HEVC through Vulkan. Its NVENC probe still failed because the factory encoder library required `libnvcuvid.so.1` and that dependency was missing from the service's library path. The revised package includes that exact factory dependency. Check the chosen encoder in the new worker's journal and verify received frames in Moonlight.
 
@@ -53,6 +55,18 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:47990:127.0.0.1:47990 "$SPARK_LO
 ```
 
 Open `https://localhost:47990` on the client. Set private Sunshine administration credentials when prompted. In Moonlight, add the Spark’s Tailscale IPv4 manually, start pairing and enter Moonlight’s PIN in the tunneled Sunshine UI. Select **Desktop**. The browser credentials and pairing PIN stay local to this exchange. [Sunshine setup](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html) · [Moonlight setup](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide)
+
+### Wake a sleeping display
+
+With the controller installed and running, use an administrative shell on the Spark, including over Tailscale SSH, to wake the attached GDM or GNOME Wayland display before opening **Desktop** in Moonlight.
+
+```sh
+sudo "$controller" wake
+```
+
+The command verifies that the active compositor owns the display service on its private session bus. It asks Mutter to wake the monitor once if asleep, then checks that the GB10 has an active display controller with a primary or overlay framebuffer. The desktop’s normal idle policy continues to apply.
+
+If the command reports that the framebuffer is active, connect or resume in Moonlight. If it reports that it requested fresh capture, reconnect after Sunshine starts. It requests a restart only when the capture process exited or its DRM worker dropped the permission needed to read frames. An unrecognized bus owner or a seat change stops the request. Check the current seat before retrying. Xorg, Hyprland and Umbriel require their own display wake controls.
 
 ## Verify the physical session and recover
 
