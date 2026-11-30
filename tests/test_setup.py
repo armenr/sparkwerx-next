@@ -191,13 +191,13 @@ class SetupTests(unittest.TestCase):
             return "no-change", self.runtime_fingerprints[endpoint]
         return "changes", None
 
-    def apply_provider(self, role, *, cluster_only=False, invalidate_readiness=None):
+    def apply_provider(self, role, *, cluster_only=False, invalidate_readiness=None, sudo_preference=None):
         self.events.append(("cluster-provider" if cluster_only else "provider", role))
         if not cluster_only:
             self.provider_roles.add((self.local, role))
         return 0
 
-    def provider_plan(self, role, *, cluster_only=False):
+    def provider_plan(self, role, *, cluster_only=False, sudo_preference=None):
         if cluster_only:
             self.events.append(("plan-cluster-provider", role))
             return "no-change"

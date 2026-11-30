@@ -172,6 +172,21 @@ def read():
     return _read_record()[0]
 
 
+def sudo_preference():
+    """Local account choice. Earlier releases and remote members still read the same setup.json."""
+    record = _load(_directory() / "sudo-preference.json")
+    if record is None:
+        return None
+    _require(record.keys() == {"passwordless_sudo"} and type(record["passwordless_sudo"]) is bool,
+             "Unreadable passwordless sudo preference. Check sudo-preference.json before rerunning setup.")
+    return record["passwordless_sudo"]
+
+
+def save_sudo_preference(enabled):
+    _require(type(enabled) is bool, "Expected a boolean passwordless sudo choice.")
+    _store(_directory() / "sudo-preference.json", {"passwordless_sudo": enabled})
+
+
 def _check_receipt(gpu, partner, proof, receipt):
     _require(_digest_ok(gpu) and _digest_ok(partner) and gpu != partner, "Two distinct GPU identities are required.")
     _require(isinstance(receipt, dict) and _digest_ok(proof) and receipt_digest(receipt) == proof,
