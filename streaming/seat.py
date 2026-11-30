@@ -76,7 +76,7 @@ def compositor_environment(identifier, uid, root=Path("/")):
                     sessions = run("/usr/bin/loginctl", "show-user", str(uid), "-p", "Sessions", "--value").split()
                     member = sessions == [identifier]
             if member:
-                keys = ("DISPLAY", "XAUTHORITY")
+                keys = ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
                 observed = {key: os.fsdecode(env.get(key.encode(), b"")) for key in keys}
                 return family, dict(observed, compositor_pid=proc.name)
         except (FileNotFoundError, PermissionError, ProcessLookupError):

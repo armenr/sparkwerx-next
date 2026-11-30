@@ -18,6 +18,7 @@ sys.path.insert(0, str(BASE))
 from sessions import graphics
 from sessions.graphics import require
 from streaming.seat import active_seat, run, tailscale_address
+from streaming.wake import current, retained_capture, wake_display
 from streaming.storage import GROUP, STATE, atomic, input_grant, prepare_identity, private_state, service_group
 
 
@@ -330,11 +331,34 @@ def rollback():
     print("Capture stopped. Pairing identity retained.")
 
 
+def wake(package):
+    spec = deployment()
+    require(spec["package"] == package and "previous" not in spec, "use the currently installed seat controller")
+    check_links({package})
+    interim_off()
+    require(unit_info(MASTER)["ActiveState"] == "active", "apply the attached seat controller before requesting a wake")
+    capture_info()
+    seat, _ = target()
+    wake_display(seat)
+    child = capture_info()
+    if retained_capture(seat, child):
+        print("The attached GB10 framebuffer is active. Connect or resume in Moonlight.")
+    else:
+        current(seat)
+        latest = capture_info()
+        require(all(latest.get(k) == child.get(k) for k in ("MainPID", "ActiveState")),
+                "capture changed during recovery; repeat the wake request")
+        run(CTL, "reset-failed", MASTER)
+        run(CTL, "restart", MASTER)
+        print("The attached GB10 framebuffer is active. Fresh capture requested; reconnect in Moonlight.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("plan")
     actions.add_parser("status")
+    actions.add_parser("wake", help="wake the active GNOME Wayland display once and refresh stale KMS capture")
     change = actions.add_parser("apply")
     change.add_argument("--x11-backend", choices=("x11", "nvfbc"))
     change.add_argument("--retry", action="store_true", help="restart capture explicitly, including a stalled stream")
@@ -369,12 +393,16 @@ def main(argv=None):
             if args.action == "rollback" and not STATE.exists():
                 print("No managed attached Sunshine controller.")
                 return 0
+            if args.action == "wake":
+                require(DEPLOY.is_file(), "apply the attached seat controller before requesting a wake")
             private_state()
             fd = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX)
                 if args.action == "apply":
                     apply(package, args.x11_backend, args.retry)
+                elif args.action == "wake":
+                    wake(package)
                 else:
                     rollback()
             finally:

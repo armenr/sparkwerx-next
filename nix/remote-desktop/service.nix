@@ -1,10 +1,11 @@
-{ runCommand, python3, sunshineAttached, acl, openssl, libgbm, libdrm, wayland }:
+{ runCommandCC, pkg-config, python3, sunshineAttached, acl, openssl, libgbm, libdrm, wayland }:
 
-runCommand "sparkwerx-sunshine-seat" { } ''
+runCommandCC "sparkwerx-sunshine-seat" { nativeBuildInputs = [ pkg-config ]; buildInputs = [ libdrm ]; } ''
   base="$out/share/sparkwerx"
-  mkdir -p "$out/bin" "$out/lib/systemd/system" "$base/sessions" "$base/lib"
+  mkdir -p "$out/bin" "$out/libexec" "$out/lib/systemd/system" "$base/sessions" "$base/lib"
   test -s "${sunshineAttached}/assets/desktop.png"
   cp -R ${../../streaming} "$base/streaming"
+  $CC -O2 -Wall -Wextra -Werror "$base/streaming/scanout.c" -o "$out/libexec/query-scanout" $(pkg-config --cflags --libs libdrm)
   cp ${../../sessions/graphics.py} "$base/sessions/graphics.py"
   cp ${../../lib/tailscale_cli.py} "$base/lib/tailscale_cli.py"
   touch "$base/sessions/__init__.py" "$base/lib/__init__.py"
