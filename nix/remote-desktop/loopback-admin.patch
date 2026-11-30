@@ -1,0 +1,16 @@
+--- a/src/confighttp.cpp
++++ b/src/confighttp.cpp
+@@ -2317,3 +2317,2 @@
+     const auto port_https = net::map_port(PORT_HTTPS);
+-    const auto address_family = net::af_from_enum_string(config::sunshine.address_family);
+ 
+@@ -2389,7 +2388,7 @@
+     server.config.reuse_address = true;
+-    server.config.address = net::get_bind_address(address_family);
++    server.config.address = "127.0.0.1";
+     server.config.port = port_https;
+ 
+-    const auto display_addr = net::get_bind_address_url_host();
++    const auto display_addr = server.config.address;
+ 
+     auto accept_and_run = [&](auto *server) {
