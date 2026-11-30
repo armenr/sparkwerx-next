@@ -17,7 +17,7 @@ BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
 from sessions import graphics
 from sessions.graphics import require
-from streaming import virtual
+from streaming import presets, virtual
 from streaming.seat import active_seat, run, tailscale_address
 from streaming.wake import current, retained_capture, wake_display
 from streaming.storage import GROUP, STATE, atomic, input_grant, prepare_identity, private_state, service_group
@@ -132,7 +132,10 @@ def configuration(seat, address, devices, x11_backend):
         "file_state": IDENTITY / "state.json", "credentials_file": IDENTITY / "admin-state.json",
         "log_path": "/run/sparkwerx-sunshine-capture/sunshine.log",
     }
-    if seat.virtual_output:
+    if seat.preset_catalog:
+        values.update(capture="wlr", file_apps=RUNTIME / "presets.json",
+                      output_name="strict:" + (seat.physical_output or seat.virtual_output))
+    elif seat.virtual_output:
         require(virtual.NAME.fullmatch(seat.virtual_output), "invalid managed virtual output name")
         values.update(capture="wlr", output_name="strict:" + seat.virtual_output)
     if seat.kind == "wayland":
@@ -144,7 +147,9 @@ def capture_args(seat, devices, selected, driver_env):
     env = dict(driver_env, HOME=str(RUNTIME / "home"), XDG_CONFIG_HOME=str(RUNTIME / "home/.config"),
                XDG_CACHE_HOME="/run/sparkwerx-sunshine-capture", XDG_RUNTIME_DIR="/run/sparkwerx-sunshine-capture",
                XDG_SESSION_TYPE=seat.kind, XDG_SESSION_ID=seat.session, XDG_SEAT="seat0")
-    kms = seat.kind == "wayland" and not seat.virtual_output
+    kms = seat.kind == "wayland" and not (seat.virtual_output or seat.preset_catalog)
+    if seat.preset_catalog:
+        env["SPARKWERX_MOONLIGHT_PRESETS"] = "1"
     if seat.virtual_output:
         env["SPARKWERX_VIRTUAL_OUTPUT"] = seat.virtual_output
     props = ["User=" + str(seat.uid), "SupplementaryGroups=" + GROUP + " render",
@@ -159,6 +164,8 @@ def capture_args(seat, devices, selected, driver_env):
              f"BindPaths={STATE / 'identity'}:{IDENTITY}", f"ReadWritePaths={IDENTITY}",
              "CapabilityBoundingSet=" + ("CAP_SYS_ADMIN" if kms else ""),
              "AmbientCapabilities=" + ("CAP_SYS_ADMIN" if kms else "")]
+    if seat.preset_catalog:
+        props.append("BindReadOnlyPaths=" + str(RUNTIME / "presets.json"))
     if seat.kind == "x11":
         env.update(DISPLAY=seat.display, XAUTHORITY=seat.authority)
         props.extend(["BindReadOnlyPaths=" + seat.authority, "BindReadOnlyPaths=/tmp/.X11-unix"])
@@ -192,14 +199,16 @@ def target():
 FAILURES = (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError)
 
 
-def capture_target():
+def capture_target(preset_attempts=None):
     seat, address = target()
+    if preset_attempts is not None:
+        return presets.select(seat, preset_attempts), address
     return virtual.select(seat), address
 
 
-def reconcile(previous, selected, env, backend):
+def reconcile(previous, selected, env, backend, preset_attempts=None):
     try:
-        observed = capture_target()
+        observed = capture_target(preset_attempts)
     except FAILURES as error:
         if previous:
             stop_capture()
@@ -216,10 +225,13 @@ def reconcile(previous, selected, env, backend):
     stop_capture()
     seat, address = observed
     try:
-        devices = (graphics.require_greeter_kms() if seat.kind == "wayland" and not seat.virtual_output
+        if seat.preset_catalog:
+            require(selected.get("moonlightPresets") is True, "Sunshine lacks verified per-app output routing")
+            atomic(RUNTIME / "presets.json", presets.catalog(seat), 0o644)
+        devices = (graphics.require_greeter_kms() if seat.kind == "wayland" and not (seat.virtual_output or seat.preset_catalog)
                    else graphics.gpu())
         atomic(RUNTIME / "sunshine.conf", configuration(seat, address, devices, backend), 0o644)
-        if capture_target() != observed:
+        if capture_target(preset_attempts) != observed:
             return None, "seat changed during capture preparation"
     except FAILURES as error:
         return None, str(error)
@@ -229,7 +241,7 @@ def reconcile(previous, selected, env, backend):
         stop_capture()
         # Do not relaunch a failing capture repeatedly on the same desktop.
         return observed, str(error)
-    mode = "virtual WLR" if seat.virtual_output else seat.kind
+    mode = "Moonlight preset" if seat.preset_catalog else ("virtual WLR" if seat.virtual_output else seat.kind)
     print(f"Started {mode} capture for the active seat0 session.", flush=True)
     return observed, None
 
@@ -250,9 +262,10 @@ def follow():
     env = prepare_bridge(bridge / "driver", selected)
     previous = None
     reason = None
+    preset_attempts = {} if spec.get("moonlightPresets") else None
     while True:
         try:
-            previous, problem = reconcile(previous, selected, env, spec["x11"])
+            previous, problem = reconcile(previous, selected, env, spec["x11"], preset_attempts)
         except FAILURES as error:
             # An unavailable observer or a foreign unit must not relaunch the GPU worker.
             problem = str(error)
@@ -267,6 +280,7 @@ def deployment():
     require(isinstance(data, dict) and PKG.fullmatch(data.get("package", "")) and data.get("x11") in ("x11", "nvfbc"),
             "unrecognized Sunshine seat deployment")
     require("previous" not in data or PKG.fullmatch(data["previous"]), "invalid pending Sunshine package switch")
+    require(isinstance(data.get("moonlightPresets", False), bool), "invalid Moonlight preset policy")
     return data
 
 
@@ -290,12 +304,18 @@ def link_to(link, target):
         os.replace(staged, link)
 
 
-def apply(package, backend, retry=False):
+def apply(package, backend, retry=False, moonlight_presets=None):
     interim_off()
     previous = deployment() if DEPLOY.exists() else None
     allowed = {previous["package"], previous.get("previous", previous["package"])} if previous else set()
     check_links(allowed)
     spec = {"package": package, "x11": backend or (previous["x11"] if previous else "x11")}
+    old_presets = bool(previous and previous.get("moonlightPresets"))
+    enabled = old_presets if moonlight_presets is None else moonlight_presets
+    if enabled:
+        require(tools().get("moonlightPresets") is True and tools().get("strictWlrOutput") is True,
+                "this Sunshine package lacks verified per-app WLR output routing")
+        spec["moonlightPresets"] = True
     if previous and "previous" in previous:
         require(previous["package"] == package, "finish or roll back the pending Sunshine package switch")
     child = child_state()
@@ -306,9 +326,14 @@ def apply(package, backend, retry=False):
             return
     selected = tools()
     gid = service_group()
+    if enabled and previous:
+        presets.park()
     if previous and unit_info(MASTER)["ActiveState"] in ("active", "activating", "failed"):
         run(CTL, "reset-failed", MASTER)
         run(CTL, "stop", MASTER)
+    presets.unpark()
+    if old_presets and not enabled:
+        virtual.attached()
     prepare_identity(gid, selected["openssl"])
     journal = dict(spec)
     if previous:
@@ -338,6 +363,7 @@ def rollback():
         run(CTL, "stop", MASTER)
         run(CTL, "disable", MASTER)
     stop_capture()
+    presets.unpark()
     virtual.attached()
     input_grant(tools(), grp.getgrnam(GROUP).gr_gid, False)
     UNIT.unlink(missing_ok=True)
@@ -354,6 +380,7 @@ def require_installed(package):
     interim_off()
     require(unit_info(MASTER)["ActiveState"] == "active", "apply the seat controller before this action")
     capture_info()
+    return spec
 
 
 def wake(package):
@@ -381,6 +408,8 @@ def worker_source(pid):
         environment = (Path("/proc") / pid / "environ").read_bytes().split(b"\0")
     except OSError:
         return "unverified"
+    if b"SPARKWERX_MOONLIGHT_PRESETS=1" in environment:
+        return "Moonlight presets"
     values = [item.partition(b"=")[2] for item in environment if item.startswith(b"SPARKWERX_VIRTUAL_OUTPUT=")]
     if not values:
         return "attached"
@@ -398,6 +427,8 @@ def main(argv=None):
         extend.add_argument("--" + field, required=True, type=int)
     actions.add_parser("attached", help="remove the managed virtual output and return to attached capture")
     change = actions.add_parser("apply")
+    change.add_argument("--moonlight-presets", action=argparse.BooleanOptionalAction, default=None,
+                        help="offer attached Desktop and MacBook Desktop tiles on supported Umbriel logins")
     change.add_argument("--x11-backend", choices=("x11", "nvfbc"))
     change.add_argument("--retry", action="store_true", help="restart capture explicitly, including a stalled stream")
     for action in ("rollback", "_follow", "_cleanup"):
@@ -426,7 +457,11 @@ def main(argv=None):
         elif args.action == "_cleanup":
             stop_capture()
             try:
-                virtual.suspend()
+                spec = deployment() if DEPLOY.is_file() else {}
+                if spec.get("previous") and spec.get("moonlightPresets"):
+                    presets.park()
+                else:
+                    virtual.suspend()
             finally:
                 if (STATE / "input-acl.json").exists():
                     input_grant(tools(), grp.getgrnam(GROUP).gr_gid, False)
@@ -443,15 +478,19 @@ def main(argv=None):
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX)
                 if args.action == "apply":
-                    apply(package, args.x11_backend, args.retry)
+                    apply(package, args.x11_backend, args.retry, args.moonlight_presets)
                 elif args.action == "virtual":
-                    require_installed(package)
+                    spec = require_installed(package)
+                    require(not (spec and spec.get("moonlightPresets") is True),
+                            "disable Moonlight presets with apply --no-moonlight-presets before manual selection")
                     require(tools().get("strictWlrOutput") is True, "this Sunshine package lacks strict WLR output selection")
                     seat, _ = target()
                     virtual.activate(seat, args.width, args.height, args.fps)
                     print("Owned virtual output verified. Reconnect once status shows virtual capture.")
                 elif args.action == "attached":
-                    require_installed(package)
+                    spec = require_installed(package)
+                    require(not (spec and spec.get("moonlightPresets") is True),
+                            "disable Moonlight presets with apply --no-moonlight-presets before manual selection")
                     virtual.attached()
                     print("Attached capture requested. Reconnect once status shows attached capture.")
                 elif args.action == "wake":

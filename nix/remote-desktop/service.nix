@@ -11,6 +11,7 @@ runCommandCC "sparkwerx-sunshine-seat" { nativeBuildInputs = [ pkg-config ]; bui
   touch "$base/sessions/__init__.py" "$base/lib/__init__.py"
   cat > "$base/tools.json" <<'EOF'
   ${builtins.toJSON {
+    moonlightPresets = sunshineAttached.moonlightPresets or false;
     strictWlrOutput = sunshineAttached.strictWlrOutput or false;
     sunshine = "${sunshineAttached}/bin/sunshine";
     getfacl = "${acl}/bin/getfacl";

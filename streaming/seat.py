@@ -33,6 +33,8 @@ class Seat:
     wayland_socket: str = ""
     wayland_inode: int = 0
     virtual_output: str = ""
+    preset_catalog: bool = False
+    physical_output: str = ""
 
 
 def tailscale_address():

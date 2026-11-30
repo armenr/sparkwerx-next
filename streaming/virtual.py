@@ -39,10 +39,16 @@ def start_ticks(pid):
     return (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[19]
 
 
+class UnsupportedDesktop(ValueError):
+    pass
+
+
 def compositor(seat):
-    require(seat.kind == "wayland" and seat.uid >= 1000, "virtual output requires a logged-in Umbriel desktop")
+    if seat.kind != "wayland" or seat.uid < 1000:
+        raise UnsupportedDesktop("virtual output requires a logged-in Umbriel desktop")
     family, facts = compositor_environment(seat.session, seat.uid)
-    require(family == "umbriel", "virtual output requires the current Umbriel compositor")
+    if family != "umbriel":
+        raise UnsupportedDesktop("virtual output requires the current Umbriel compositor")
     pid = int(facts["compositor_pid"])
     require(wayland_endpoint(seat.uid, str(pid)) == (seat.wayland_socket, seat.wayland_inode),
             "the active Umbriel display changed")
@@ -228,6 +234,12 @@ def activate(seat, width, height, fps):
             raise
 
 
+def same_login(record, seat):
+    owner = record["owner"]
+    return owner["boot"] == BOOT.read_text().strip() and (owner["session"], owner["uid"], owner["display"],
+            owner["inode"]) == (seat.session, seat.uid, Path(seat.wayland_socket).name, seat.wayland_inode)
+
+
 def select(seat):
     if not RECORD.exists():
         return seat
@@ -236,8 +248,7 @@ def select(seat):
             return seat
         record = read()
         owner = record["owner"]
-        if owner["boot"] != BOOT.read_text().strip() or (owner["session"], owner["uid"], owner["display"], owner["inode"]) != (
-                seat.session, seat.uid, Path(seat.wayland_socket).name, seat.wayland_inode):
+        if not same_login(record, seat):
             retire(record)
             return seat
         if record["phase"] == "creating":

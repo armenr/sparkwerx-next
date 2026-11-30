@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from streaming import main, umbriel_ipc, virtual
+from streaming import main, presets, umbriel_ipc, virtual
 from streaming.seat import Seat
 
 
@@ -194,6 +194,127 @@ class VirtualTests(unittest.TestCase):
         self.assertEqual(virtual.select(GREETER), GREETER)
         self.assertEqual(self.rows[-1]["name"], NAME)
         self.assertFalse(self.record.exists())
+
+    def test_preset_catalog_same_worker_and_physical_hotplug(self):
+        detected = self.mock(presets, "connected_outputs", return_value={"HDMI-A-1": {"3840x1080"}})
+        self.mock(main, "target", return_value=(SEAT, "100.64.0.5"))
+        self.mock(main, "RUNTIME", new=self.directory)
+        self.mock(main.graphics, "gpu", return_value=DEVICES)
+        kms = self.mock(main.graphics, "require_greeter_kms")
+        self.mock(main, "capture_info", return_value={"ActiveState": "active", "MainPID": "42"})
+        self.mock(main, "listeners", return_value="verified")
+        stop = self.mock(main, "stop_capture")
+        start = self.mock(main, "run")
+        tools = {"sunshine": "/immutable/bin/sunshine", "moonlightPresets": True}
+        attempts = {}
+        pair, problem = main.reconcile(None, tools, {}, "x11", attempts)
+        self.assertIsNone(problem)
+        self.assertEqual(self.actions, [("output-create", NAME, "2560x1600@60")])
+        expected = [{"name": "Desktop", "image-path": "desktop.png", "sparkwerx-output": "HDMI-A-1"},
+                    {"name": "MacBook Desktop", "sparkwerx-output": NAME}]
+        path = self.directory / "presets.json"
+        self.assertEqual(json.loads(path.read_bytes()), {"env": {}, "apps": expected})
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+        self.assertIn("output_name = strict:HDMI-A-1", (self.directory / "sunshine.conf").read_text())
+        self.assertIn("--property=BindReadOnlyPaths=" + str(path), start.call_args.args)
+        self.assertIn("--property=CapabilityBoundingSet=", start.call_args.args)
+        self.assertIn("--property=AmbientCapabilities=", start.call_args.args)
+        self.assertIn("--property=User=1001", start.call_args.args)
+        self.assertEqual(main.reconcile(pair, tools, {}, "x11", attempts), (pair, None))
+        self.assertEqual(start.call_count, 1)
+        detected.return_value = {"HDMI-A-1": {"wrong-mode"}}
+        only_virtual, problem = main.reconcile(pair, tools, {}, "x11", attempts)
+        self.assertIsNone(problem)
+        self.assertEqual(json.loads(path.read_bytes())["apps"], expected[1:])
+        self.assertIn("output_name = strict:" + NAME, (self.directory / "sunshine.conf").read_text())
+        self.assertEqual(start.call_count, 2)
+        self.locked_hint.return_value = "yes"
+        state, problem = main.reconcile(only_virtual, tools, {}, "x11", attempts)
+        self.assertIsNone(state)
+        self.assertIn("no verified attached output", problem)
+        detected.return_value = {"HDMI-A-1": {"3840x1080"}}
+        locked, problem = main.reconcile(None, tools, {}, "x11", attempts)
+        self.assertIsNone(problem)
+        self.assertEqual(json.loads(path.read_bytes())["apps"], expected[:1])
+        self.assertEqual(stop.call_count, 4)
+        self.locked_hint.return_value = "no"
+        self.assertEqual(main.reconcile(locked, tools, {}, "x11", attempts), (pair, None))
+        self.assertEqual(len(self.actions), 1)
+        kms.assert_not_called()
+
+    def test_presets_do_not_create_on_unsupported_ambiguous_or_ineligible_desktop(self):
+        detected = self.mock(presets, "connected_outputs", return_value={"HDMI-A-1": {"3840x1080"}})
+        self.identity.side_effect = virtual.UnsupportedDesktop
+        self.assertEqual(presets.select(GREETER, {}), GREETER)
+        self.identity.side_effect = None
+        detected.return_value = {}
+        with self.assertRaisesRegex(ValueError, "no unique"):
+            presets.select(SEAT, {})
+        self.assertFalse(self.actions)
+        detected.return_value = {"HDMI-A-1": {"3840x1080"}}
+        self.rows[0]["scale"] = 2
+        attempts = {}
+        create = self.mock(virtual, "activate", wraps=virtual.activate)
+        for _ in range(3):
+            selected = presets.select(SEAT, attempts)
+            self.assertEqual((selected.physical_output, selected.virtual_output), ("HDMI-A-1", ""))
+        create.assert_called_once()
+        self.assertFalse(self.actions)
+        self.rows[0]["scale"] = 1
+        self.assertEqual(presets.select(SEAT, attempts).virtual_output, NAME)
+        self.identity.side_effect = virtual.UnsupportedDesktop
+        self.assertEqual(presets.select(GREETER, attempts), GREETER)
+        self.assertEqual(self.actions[-1], ("output-destroy", NAME))
+        self.assertFalse(self.record.exists())
+
+    def test_package_upgrade_offers_native_tiles_without_removing_live_windows(self):
+        pkg = "/nix/store/" + "a" * 32 + "-sparkwerx-sunshine-seat"
+        old = pkg.replace("a" * 32, "b" * 32)
+        tools = self.public()
+        tools.return_value = {"openssl": "fixture", "strictWlrOutput": True, "moonlightPresets": True}
+        main.DEPLOY.write_text(json.dumps({"package": old, "x11": "x11"}))
+        for name in ("interim_off", "prepare_identity", "check_links", "input_grant", "link_to", "service_group"):
+            self.mock(main, name)
+        self.mock(main, "child_state", return_value="active")
+        self.mock(main, "unit_info", return_value={"ActiveState": "active"})
+        self.mock(main, "listeners", return_value="verified")
+        self.mock(main, "capture_info", return_value={"MainPID": "12"})
+        self.mock(main, "tailscale_address", return_value="address")
+        def system(unit, action, *args):
+            if action == "stop":
+                # Frozen legacy package's real ExecStopPost virtual handling.
+                virtual.suspend()
+        command = self.mock(main, "run", side_effect=system)
+        virtual.activate(SEAT, *MODE)
+        original = virtual.read()
+        self.assertEqual(main.main(["apply", "--moonlight-presets"]), 0)
+        self.assertEqual(virtual.read(), original)
+        self.assertEqual(self.actions, [("output-create", NAME, "2560x1600@60")])
+        self.assertEqual(main.deployment(), {"package": pkg, "x11": "x11", "moonlightPresets": True})
+        command.reset_mock()
+        self.assertEqual(main.main(["apply"]), 0)
+        command.assert_not_called()
+        self.assertEqual(main.main(["apply", "--no-moonlight-presets"]), 0)
+        self.assertFalse(self.record.exists())
+        self.assertEqual(main.deployment(), {"package": pkg, "x11": "x11"})
+        self.assertEqual(self.actions[-1], ("output-destroy", NAME))
+        tools.return_value["moonlightPresets"] = False
+        command.reset_mock()
+        self.assertEqual(main.main(["apply", "--moonlight-presets"]), 1)
+        command.assert_not_called()
+
+    def test_interrupted_upgrade_preserves_same_owned_output(self):
+        virtual.activate(SEAT, *MODE)
+        record = virtual.read()
+        presets.park()
+        # Re-entry after an interruption before stop, then after legacy cleanup.
+        presets.park()
+        virtual.suspend()
+        presets.park()
+        presets.unpark()
+        presets.unpark()
+        self.assertEqual(virtual.read(), record)
+        self.assertEqual(self.actions, [("output-create", NAME, "2560x1600@60")])
 
     @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid() >= 1000, "requires an ordinary Linux UID")
     def test_real_unix_peer_and_ordinary_uid_before_any_command(self):
