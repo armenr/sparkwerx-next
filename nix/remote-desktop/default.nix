@@ -8,7 +8,7 @@ assert stdenv.hostPlatform.system == "aarch64-linux";
 assert sunshine.version == "2026.914.233613";
 upstream.overrideAttrs (old: {
   pname = "sparkwerx-sunshine-attached";
-  patches = (old.patches or [ ]) ++ [ ./gb10-cuda.patch ./loopback-admin.patch ];
+  patches = (old.patches or [ ]) ++ [ ./gb10-cuda.patch ./loopback-admin.patch ./strict-wlr-output.patch ];
   cmakeFlags = old.cmakeFlags ++ [
     (lib.cmakeBool "SUNSHINE_ENABLE_CUDA" true)
     (lib.cmakeBool "CUDA_FAIL_ON_MISSING" true)

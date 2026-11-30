@@ -1,0 +1,46 @@
+--- a/src/platform/linux/wlgrab.cpp
++++ b/src/platform/linux/wlgrab.cpp
+@@ -7,6 +7,7 @@
+ 
+ // local includes
+ #include "cuda.h"
++#include "src/config.h"
+ #include "src/logging.h"
+ #include "src/platform/common.h"
+ #include "src/video.h"
+@@ -96,9 +97,32 @@
+       }
+       display.roundtrip();
+ 
+-      auto monitor = interface.monitors[0].get();
+-
+-      if (!display_name.empty()) {
++      if (interface.monitors.empty()) {
++        return -1;
++      }
++      auto monitor = interface.monitors.front().get();
++      // The caller may pass a fallback display after a hotplug or a client switch.
++      // Resolve the configured connector on this fresh registry before any capture.
++      const std::string_view configured {::config::video.output_name};
++      constexpr auto strict_prefix = "strict:"sv;
++      if (configured.starts_with(strict_prefix)) {
++        const auto target = configured.substr(strict_prefix.size());
++        monitor = nullptr;
++        for (const auto &candidate : interface.monitors) {
++          if (!target.empty() && candidate->name == target) {
++            if (monitor) {
++              BOOST_LOG(error) << "[wlgrab] Ambiguous required output: " << target;
++              return -1;
++            }
++            monitor = candidate.get();
++          }
++        }
++        if (!monitor) {
++          BOOST_LOG(error) << "[wlgrab] Required output unavailable: " << target;
++          return -1;
++        }
++        BOOST_LOG(info) << "[wlgrab] Selected required output: " << target;
++      } else if (!display_name.empty()) {
+         // Match by xdg_output name first (stable across hotplug, e.g.
+         // "eDP-1", "HEADLESS-2"). Fall back to numeric index for
+         // backward compatibility with existing configs.
