@@ -156,7 +156,9 @@ def bridge(
     for name, source in files.items():
         (directory / name).symlink_to(source)
     (directory / "nvidia-drm_gbm.so").symlink_to(files["libnvidia-allocator.so.1"])
-    for name in ("libgbm.so.1", "libdrm.so.2"):
+    # Ubuntu's EGL Wayland plugin needs the server ABI even in a client-only
+    # process. The compositor already has it loaded; Noctalia and Luciole don't.
+    for name in ("libgbm.so.1", "libdrm.so.2", "libwayland-server.so.0"):
         (directory / name).symlink_to(tools[name])
 
     def icd(name, library):
