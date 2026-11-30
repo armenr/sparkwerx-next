@@ -220,9 +220,9 @@ class StreamingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "one Wayland listener"):
                 seat.wayland_endpoint(uid, "41", self.root)
 
-    def test_apps_include_required_environment_and_only_the_attached_desktop(self):
+    def test_apps_include_required_environment_and_preserve_the_stock_desktop_id(self):
         self.assertEqual(json.loads((main.BASE / "streaming/apps.json").read_text()),
-                         {"env": {}, "apps": [{"name": "Desktop"}]})
+                         {"env": {}, "apps": [{"name": "Desktop", "image-path": "desktop.png"}]})
 
     def test_stopped_worker_does_not_restart_on_same_seat(self):
         previous = (GDM, ADDRESS)

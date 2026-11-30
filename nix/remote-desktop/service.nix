@@ -3,6 +3,7 @@
 runCommand "sparkwerx-sunshine-seat" { } ''
   base="$out/share/sparkwerx"
   mkdir -p "$out/bin" "$out/lib/systemd/system" "$base/sessions" "$base/lib"
+  test -s "${sunshineAttached}/assets/desktop.png"
   cp -R ${../../streaming} "$base/streaming"
   cp ${../../sessions/graphics.py} "$base/sessions/graphics.py"
   cp ${../../lib/tailscale_cli.py} "$base/lib/tailscale_cli.py"
