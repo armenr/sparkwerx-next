@@ -104,13 +104,15 @@ def prepare_identity(gid, openssl):
             os.chown(stage, 0, gid)
             stage.chmod(0o750)
             stage.rename(identity)
-    require(stat.S_ISDIR(identity.lstat().st_mode) and identity.lstat().st_uid == 0,
-            "unexpected managed Sunshine identity directory")
-    verify_identity(identity, openssl)
+    info = identity.lstat()
+    require(info.st_uid == 0 and info.st_gid == gid and info.st_mode == (stat.S_IFDIR | 0o750),
+            "unexpected ownership or permissions on the managed Sunshine identity directory")
     for name in FILES:
         st = (identity / name).lstat()
-        require(st.st_uid == 0 and st.st_gid == gid and stat.S_IMODE(st.st_mode) == (0o660 if name.endswith(".json") else 0o640),
+        require(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and st.st_gid == gid
+                and stat.S_IMODE(st.st_mode) == (0o660 if name.endswith(".json") else 0o640),
                 "managed Sunshine identity permissions changed")
+    verify_identity(identity, openssl)
 
 
 def read_acl(tools):

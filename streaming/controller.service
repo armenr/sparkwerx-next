@@ -1,6 +1,8 @@
 [Unit]
 Description=Follow the attached Spark seat for Sunshine streaming
 After=systemd-logind.service network.target
+StartLimitIntervalSec=2min
+StartLimitBurst=2
 
 [Service]
 Type=exec

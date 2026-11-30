@@ -28,6 +28,7 @@ CTL = "/usr/bin/systemctl"
 RUNTIME = Path("/run/sparkwerx-sunshine-seat")
 IDENTITY = RUNTIME / "identity"
 UNIT = Path("/etc/systemd/system") / MASTER
+WANTED = UNIT.parent / "multi-user.target.wants" / MASTER
 PIN = Path("/nix/var/nix/gcroots/sparkwerx-sunshine-seat")
 DEPLOY = STATE / "deployment.json"
 PKG = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-sparkwerx-sunshine-seat")
@@ -140,7 +141,7 @@ def capture_args(seat, devices, selected, driver_env):
              "RestrictNamespaces=yes", "RestrictSUIDSGID=yes", "SystemCallArchitectures=native",
              "SystemCallFilter=~@mount @module @reboot @swap @debug @raw-io", "LockPersonality=yes",
              "RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK", "RestrictNetworkInterfaces=lo tailscale0",
-             "IPAddressDeny=any", "IPAddressAllow=localhost 100.64.0.0/10", "DevicePolicy=closed",
+             "IPAddressDeny=any", "IPAddressAllow=127.0.0.1/32", "IPAddressAllow=100.64.0.0/10", "DevicePolicy=closed",
              "RuntimeDirectory=sparkwerx-sunshine-capture", "RuntimeDirectoryMode=0700",
              f"BindPaths={STATE / 'identity'}:{IDENTITY}", f"ReadWritePaths={IDENTITY}",
              "CapabilityBoundingSet=" + ("CAP_SYS_ADMIN" if seat.kind == "wayland" else ""),
@@ -245,7 +246,7 @@ def deployment():
 
 def check_links(packages):
     units = {Path(p) / "lib/systemd/system" / MASTER for p in packages}
-    for link, targets in ((UNIT, units), (PIN, {Path(p) for p in packages})):
+    for link, targets in ((UNIT, units), (WANTED, units), (PIN, {Path(p) for p in packages})):
         require(not os.path.lexists(link) or link.is_symlink() and Path(os.readlink(link)) in targets,
                 "a Sunshine service or package pin is owned elsewhere")
     observed = unit_info(MASTER)
@@ -279,7 +280,8 @@ def apply(package, backend, retry=False):
             return
     selected = tools()
     gid = service_group()
-    if previous and unit_info(MASTER)["LoadState"] != "not-found":
+    if previous and unit_info(MASTER)["ActiveState"] in ("active", "activating", "failed"):
+        run(CTL, "reset-failed", MASTER)
         run(CTL, "stop", MASTER)
     prepare_identity(gid, selected["openssl"])
     journal = dict(spec)
@@ -289,9 +291,14 @@ def apply(package, backend, retry=False):
     link_to(PIN, Path(package))
     link_to(UNIT, Path(package) / "lib/systemd/system" / MASTER)
     run(CTL, "daemon-reload")
-    input_grant(selected, gid, True)
-    run(CTL, "enable", "--now", str(Path(package) / "lib/systemd/system" / MASTER))
-    require(unit_info(MASTER)["ActiveState"] == "active", "the seat controller did not start")
+    try:
+        input_grant(selected, gid, True)
+        run(CTL, "enable", "--now", str(Path(package) / "lib/systemd/system" / MASTER))
+        require(unit_info(MASTER)["ActiveState"] == "active", "the seat controller did not start")
+    except FAILURES:
+        if unit_info(MASTER)["ActiveState"] in ("inactive", "failed") and child_state() in ("inactive", "failed"):
+            input_grant(selected, gid, False)
+        raise
     atomic(DEPLOY, json.dumps(spec).encode())
 
 

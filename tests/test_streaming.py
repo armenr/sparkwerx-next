@@ -40,6 +40,9 @@ class StreamingTests(unittest.TestCase):
                 self.assertEqual(self.login(self.root, desktop=desktop), USER)
         for compositor in ("hyprland", "umbriel", "gnome"):
             self.assertEqual(self.login(self.root, desktop="", compositor=compositor, Service="sparkwerx-greetd"), USER)
+        with self.assertRaisesRegex(ValueError, "Noctalia login frontend"):
+            self.login(self.root, desktop="", Name="sparkwerx-greeter", User="389", Class="greeter",
+                       Service="sparkwerx-greetd-greeter")
         for changes in ({"Seat": ""}, {"Remote": "yes"}, {"VTNr": "0"}, {"Scope": "session-7.scope"},
                         {"Active": "no"}, {"Class": "background"}, {"Service": "sshd"}, {"kind": "tty"},
                         {"desktop": "unrecognized"}, {"kind": "x11", "desktop": "Umbriel"}):
@@ -104,6 +107,8 @@ class StreamingTests(unittest.TestCase):
                 command = events[-1][1]
                 self.assertIn("--property=User=" + str(active.uid), command)
                 self.assertIn("--property=AmbientCapabilities=" + ("CAP_SYS_ADMIN" if active.kind == "wayland" else ""), command)
+                self.assertEqual([arg for arg in command if arg.startswith("--property=IPAddressAllow=")],
+                                 ["--property=IPAddressAllow=127.0.0.1/32", "--property=IPAddressAllow=100.64.0.0/10"])
                 self.assertEqual(any(arg.startswith("--setenv=XAUTHORITY=") for arg in command), active.kind == "x11")
                 config = (self.root / "sunshine.conf").read_text()
                 self.assertIn("capture = " + ("kms" if active.kind == "wayland" else "x11"), config)
@@ -123,6 +128,47 @@ class StreamingTests(unittest.TestCase):
                 patch.object(main, "capture_info", return_value={"ActiveState": "failed"}), \
                 patch.object(main, "run", side_effect=AssertionError("unexpected restart")):
             self.assertIn("exited", main.reconcile(previous, TOOLS, {}, "x11")[1])
+
+    def test_reapply_when_stalled_or_unavailable_and_cleanup_on_start_failure(self):
+        package = "/nix/store/" + "0" * 32 + "-sparkwerx-sunshine-seat"
+        with ExitStack() as stack:
+            def mock(name, *args, **kwargs):
+                return stack.enter_context(patch.object(main, name, *args, **kwargs))
+            mock("DEPLOY", self.root / "deployment.json")
+            main.DEPLOY.write_text(json.dumps({"package": package, "x11": "nvfbc"}))
+            mock("check_links")
+            mock("interim_off")
+            child = mock("child_state", return_value="active")
+            controller = mock("unit_info", return_value={"ActiveState": "active", "LoadState": "loaded"})
+            mock("capture_info", return_value={"MainPID": "4"})
+            mock("tailscale_address", return_value=ADDRESS)
+            sockets = mock("listeners", return_value="verified")
+            mock("tools", return_value={"openssl": "fixture"})
+            mock("service_group", return_value=400)
+            mock("prepare_identity")
+            mock("link_to")
+            grant = mock("input_grant")
+            run = mock("run")
+            main.apply(package, None)
+            run.assert_not_called()
+            for retry, health in ((True, "verified"), (False, "waiting")):
+                with self.subTest(retry=retry, health=health):
+                    sockets.return_value = health
+                    main.apply(package, None, retry=retry)
+                    self.assertEqual([call.args[1] for call in run.call_args_list],
+                                     ["reset-failed", "stop", "daemon-reload", "enable"])
+                    self.assertEqual(json.loads(main.DEPLOY.read_text())["x11"], "nvfbc")
+                    run.reset_mock()
+            child.return_value = "inactive"
+            controller.return_value = {"ActiveState": "inactive", "LoadState": "loaded"}
+            def fail(*args):
+                if args[1] == "enable":
+                    raise ValueError("activation refused")
+            run.side_effect = fail
+            grant.reset_mock()
+            with self.assertRaisesRegex(ValueError, "activation refused"):
+                main.apply(package, None)
+            self.assertEqual([call.args[-1] for call in grant.call_args_list], [True, False])
 
     def test_listeners_distinguish_binding_ownership_and_actual_client_proof(self):
         def row(host, port, pid):

@@ -90,6 +90,7 @@ def active_seat(root=Path("/")):
     greeter = role == ("greeter", "gdm-launch-environment") and user.pw_name == "gdm"
     logged_in = role in (("user", "gdm-password"), ("user", "gdm-autologin"),
                          ("user", "sparkwerx-greetd")) and uid >= 1000
+    require(role[1] != "sparkwerx-greetd-greeter", "the optional Noctalia login frontend is not qualified for capture")
     require(greeter or logged_in, "waiting for the display manager or an authenticated desktop")
     family, env = compositor_environment(identifier, uid, root)
     # Desktop can be empty on GDM. Its trusted logind record and canonical
