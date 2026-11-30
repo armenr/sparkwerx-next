@@ -4,11 +4,11 @@ import os
 import tempfile
 from pathlib import Path
 
-from .graphics import factory_environment, require
+from .graphics import factory_environment, require, require_greeter_kms
 from .runtime import managed_child
 
 
-def main(upstream, greeter, compositor, gbm, drm):
+def main(upstream, greeter, compositor, gbm, drm, wayland_server):
     require(
         os.getuid() != 0 and os.environ.get("GREETD_SOCK"),
         "start the greeter from greetd",
@@ -20,7 +20,13 @@ def main(upstream, greeter, compositor, gbm, drm):
     ) as directory:
         path = Path(directory)
         devices, variables = factory_environment(
-            path / "driver", {"libgbm.so.1": gbm, "libdrm.so.2": drm}
+            path / "driver",
+            {
+                "libgbm.so.1": gbm,
+                "libdrm.so.2": drm,
+                "libwayland-server.so.0": wayland_server,
+            },
+            devices=require_greeter_kms(),
         )
         env = dict(
             os.environ,
