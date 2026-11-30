@@ -1,0 +1,16 @@
+[Unit]
+Description=Follow the attached Spark seat for Sunshine streaming
+After=systemd-logind.service network.target
+
+[Service]
+Type=exec
+ExecStart=@launcher@ _follow
+ExecStopPost=@launcher@ _cleanup
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+RuntimeDirectory=sparkwerx-sunshine-seat
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
