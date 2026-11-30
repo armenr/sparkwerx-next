@@ -810,6 +810,21 @@ class SetupTests(unittest.TestCase):
         code, output = self.assisted("plan")
         self.assertEqual(code, 0, output)
         self.assertIn("join plan: changes", output.lower())
+        self.assertIn("The saved setup fingerprint differs", output)
+
+    def test_join_plan_identifies_transient_gid_change_from_either_controller(self):
+        self.ready_cluster_pair()
+        saved = snapshot(self.root)
+        gid = self.gids[JOIN]
+        self.gids[JOIN] = "a" * 64
+        self.assertIn("GIDs differ from the saved receipt on destination 2", self.assert_pair_plan("changes"))
+        self.local = JOIN
+        code, output = self.run_cli("setup", "--plan", "--cluster-only")
+        self.assertEqual(code, 0, output)
+        self.assertIn("GIDs differ from the saved receipt on the local Spark", output)
+        self.gids[JOIN] = gid
+        self.assert_pair_plan("no-change")
+        self.assertEqual(saved, snapshot(self.root))
 
     def test_recovered_first_rejoins_survivor_at_recorded_scope(self):
         scope = ("--cluster-only", "--runtime-bundle", str(self.package))
