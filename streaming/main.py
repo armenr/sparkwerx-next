@@ -1,4 +1,4 @@
-"""Follow the current physical GDM or GNOME session for a paired Sunshine client."""
+"""Follow the attached graphical seat for a paired Sunshine client."""
 
 import argparse
 import fcntl
@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import sys
 import tempfile
@@ -36,7 +35,7 @@ PKG = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-sparkwerx-sunshine-seat")
 
 def unit_info(name):
     result = subprocess.run([CTL, "show", name, "-pId", "-pDescription", "-pTransient", "-pFragmentPath",
-                             "-pDropInPaths", "-pActiveState", "-pLoadState", "-pUnitFileState", "-pJob"],
+                             "-pDropInPaths", "-pActiveState", "-pLoadState", "-pUnitFileState", "-pJob", "-pMainPID"],
                             text=True, capture_output=True, timeout=10)
     data = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
     require(data.get("LoadState") == "not-found" or (result.returncode == 0 and data.get("LoadState")),
@@ -51,13 +50,42 @@ def interim_off():
             "stop and disable the interim sparkwerx-sunshine.service before adoption")
 
 
-def child_state():
+def capture_info():
     service = unit_info(CHILD)
     if service["LoadState"] == "not-found":
-        return "inactive"
+        return service
     require(service.get("Transient") == "yes" and service.get("Description") == DESCRIPTION
             and not service.get("DropInPaths"), "another service occupies the capture unit")
-    return service["ActiveState"]
+    return service
+
+
+def child_state():
+    return capture_info().get("ActiveState", "inactive")
+
+
+def listeners(address, pid):
+    """Check exact HTTP and administration listeners plus any other Sunshine TCP binds."""
+    expected = {47984: address, 47989: address, 47990: "127.0.0.1", 48010: address}
+    seen, owned = set(), set()
+    for line in run("/usr/bin/ss", "-H", "-lntp").splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) < 5 or fields[0] != "LISTEN":
+            continue
+        host, _, port = fields[3].rpartition(":")
+        if not port.isdigit() or int(port) not in expected:
+            continue
+        port = int(port)
+        is_worker = pid.isdigit() and int(pid) > 0 and re.search(rf"\bpid={pid},", line)
+        if host != expected[port]:
+            if is_worker:
+                return "unsafe"
+            continue
+        seen.add(port)
+        if is_worker:
+            owned.add(port)
+    if {47989, 47990} <= owned:
+        return "verified"
+    return "ownership unverified" if {47989, 47990} <= seen else "waiting"
 
 
 def stop_capture():
@@ -152,7 +180,14 @@ def reconcile(previous, selected, env, backend):
             stop_capture()
         return None, str(error)
     if previous == observed:
-        return previous, None
+        child = capture_info()
+        if child.get("ActiveState") != "active":
+            return previous, "capture has exited; use apply to retry this seat"
+        sockets = listeners(observed[1], child.get("MainPID", "0"))
+        if sockets == "unsafe":
+            stop_capture()
+            return previous, "capture bound an unexpected TCP address; stopped"
+        return previous, None if sockets == "verified" else f"capture TCP listeners: {sockets}"
     stop_capture()
     seat, address = observed
     try:
@@ -189,7 +224,11 @@ def follow():
     previous = None
     reason = None
     while True:
-        previous, problem = reconcile(previous, selected, env, spec["x11"])
+        try:
+            previous, problem = reconcile(previous, selected, env, spec["x11"])
+        except FAILURES as error:
+            # An unavailable observer or a foreign unit must not relaunch the GPU worker.
+            problem = str(error)
         if problem and problem != reason:
             print(f"Capture held: {problem}", flush=True)
         reason = problem
@@ -200,41 +239,60 @@ def deployment():
     data = json.loads(DEPLOY.read_text())
     require(isinstance(data, dict) and PKG.fullmatch(data.get("package", "")) and data.get("x11") in ("x11", "nvfbc"),
             "unrecognized Sunshine seat deployment")
+    require("previous" not in data or PKG.fullmatch(data["previous"]), "invalid pending Sunshine package switch")
     return data
 
 
-def check_links(package):
-    for link, target in ((UNIT, Path(package) / "lib/systemd/system" / MASTER), (PIN, Path(package))):
-        require(not os.path.lexists(link) or link.is_symlink() and os.readlink(link) == str(target),
+def check_links(packages):
+    units = {Path(p) / "lib/systemd/system" / MASTER for p in packages}
+    for link, targets in ((UNIT, units), (PIN, {Path(p) for p in packages})):
+        require(not os.path.lexists(link) or link.is_symlink() and Path(os.readlink(link)) in targets,
                 "a Sunshine service or package pin is owned elsewhere")
     observed = unit_info(MASTER)
     if observed["LoadState"] != "not-found":
-        require(observed.get("FragmentPath") and Path(observed["FragmentPath"]).resolve() ==
-                Path(package) / "lib/systemd/system" / MASTER and not observed.get("DropInPaths"),
+        require(observed.get("FragmentPath") and Path(observed["FragmentPath"]).resolve() in units and not observed.get("DropInPaths"),
                 "the Sunshine seat controller was replaced")
 
 
-def apply(package, backend):
+def link_to(link, target):
+    if link.is_symlink() and os.readlink(link) == str(target):
+        return
+    with tempfile.TemporaryDirectory(dir=link.parent) as temp:
+        staged = Path(temp) / "link"
+        staged.symlink_to(target)
+        os.replace(staged, link)
+
+
+def apply(package, backend, retry=False):
     interim_off()
     previous = deployment() if DEPLOY.exists() else None
-    old = previous["package"] if previous else package
-    require(old == package, "roll back the current controller before changing package; identity is retained")
-    check_links(old)
-    child_state()
+    allowed = {previous["package"], previous.get("previous", previous["package"])} if previous else set()
+    check_links(allowed)
+    spec = {"package": package, "x11": backend or (previous["x11"] if previous else "x11")}
+    if previous and "previous" in previous:
+        require(previous["package"] == package, "finish or roll back the pending Sunshine package switch")
+    child = child_state()
+    require(previous or child == "inactive", "an unowned capture process is active")
+    if not retry and spec == previous and child == "active" and unit_info(MASTER)["ActiveState"] == "active":
+        if listeners(tailscale_address(), capture_info().get("MainPID", "0")) == "verified":
+            print("Controller and expected TCP listeners already active. Use --retry for a stalled stream.")
+            return
     selected = tools()
     gid = service_group()
-    prepare_identity(gid, selected["openssl"])
     if previous and unit_info(MASTER)["LoadState"] != "not-found":
         run(CTL, "stop", MASTER)
-    # Persist ownership before linking anything. A retry can finish an interrupted install.
-    atomic(DEPLOY, json.dumps({"package": package, "x11": backend}).encode())
-    for link, target in ((PIN, Path(package)), (UNIT, Path(package) / "lib/systemd/system" / MASTER)):
-        if not link.is_symlink():
-            link.symlink_to(target)
+    prepare_identity(gid, selected["openssl"])
+    journal = dict(spec)
+    if previous:
+        journal["previous"] = previous.get("previous", previous["package"])
+    atomic(DEPLOY, json.dumps(journal).encode())
+    link_to(PIN, Path(package))
+    link_to(UNIT, Path(package) / "lib/systemd/system" / MASTER)
     run(CTL, "daemon-reload")
     input_grant(selected, gid, True)
-    run(CTL, "enable", "--now", MASTER)
+    run(CTL, "enable", "--now", str(Path(package) / "lib/systemd/system" / MASTER))
     require(unit_info(MASTER)["ActiveState"] == "active", "the seat controller did not start")
+    atomic(DEPLOY, json.dumps(spec).encode())
 
 
 def rollback():
@@ -242,7 +300,7 @@ def rollback():
         print("No managed attached Sunshine controller.")
         return
     spec = deployment()
-    check_links(spec["package"])
+    check_links({spec["package"], spec.get("previous", spec["package"])})
     if unit_info(MASTER)["LoadState"] != "not-found":
         run(CTL, "stop", MASTER)
         run(CTL, "disable", MASTER)
@@ -261,14 +319,21 @@ def main(argv=None):
     actions.add_parser("plan")
     actions.add_parser("status")
     change = actions.add_parser("apply")
-    change.add_argument("--x11-backend", choices=("x11", "nvfbc"), default="x11")
+    change.add_argument("--x11-backend", choices=("x11", "nvfbc"))
+    change.add_argument("--retry", action="store_true", help="restart capture explicitly, including a stalled stream")
     for action in ("rollback", "_follow", "_cleanup"):
         actions.add_parser(action)
     args = parser.parse_args(argv)
     try:
         if args.action in ("plan", "status"):
             service = unit_info(MASTER)
-            print("Controller:", service.get("ActiveState", "inactive"), "| capture unit:", child_state())
+            child = capture_info()
+            print("Controller:", service.get("ActiveState", "inactive"), "| capture process:", child.get("ActiveState", "inactive"))
+            sockets = "no active capture process"
+            if child.get("ActiveState") == "active":
+                sockets = listeners(tailscale_address(), child.get("MainPID", "0"))
+            print("Capture TCP listeners:", sockets)
+            print("Video and input require an attached Moonlight client check.")
             if args.action == "plan":
                 interim_off()
                 seat, _ = target()
@@ -284,12 +349,15 @@ def main(argv=None):
         else:
             package = str(BASE.parents[1])
             require(PKG.fullmatch(package), "run the selected flake's sunshine-seat package")
+            if args.action == "rollback" and not STATE.exists():
+                print("No managed attached Sunshine controller.")
+                return 0
             private_state()
             fd = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX)
                 if args.action == "apply":
-                    apply(package, args.x11_backend)
+                    apply(package, args.x11_backend, args.retry)
                 else:
                     rollback()
             finally:

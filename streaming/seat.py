@@ -1,4 +1,4 @@
-"""Read the current attached GNOME seat and enrolled Tailscale interface."""
+"""Read the current attached graphical seat and enrolled Tailscale interface."""
 
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network
@@ -44,26 +44,33 @@ def tailscale_address():
     return valid[0]
 
 
-def gnome_environment(identifier, uid, root=Path("/")):
-    """Accept only GNOME Shell on this session scope or its associated user unit."""
+def compositor_environment(identifier, uid, root=Path("/")):
+    """Look for a shipped compositor in this specific login's scope or user unit."""
     direct = f"/user.slice/user-{uid}.slice/session-{identifier}.scope"
     user = f"/user.slice/user-{uid}.slice/user@{uid}.service/"
     for proc in (root / "proc").iterdir():
         if not proc.name.isdigit():
             continue
         try:
-            if os.readlink(proc / "exe") != "/usr/bin/gnome-shell":
+            executable = os.readlink(proc / "exe")
+            if executable == "/usr/bin/gnome-shell":
+                family = "gnome"
+            elif match := re.fullmatch(r"/nix/store/[0-9a-df-np-sv-z]{32}-[\w.+-]+/bin/"
+                                       r"(Hyprland|\.Hyprland-wrapped|umbriel|\.umbriel-wrapped)", executable):
+                family = match[1].lstrip(".").removesuffix("-wrapped").lower()
+            else:
                 continue
             owner = re.search(r"^Uid:\s+(\d+)\s+(\d+)", (proc / "status").read_text(), re.M)
             if not owner or any(int(value) != uid for value in owner.groups()):
                 continue
             groups = [row.split(":", 2)[-1] for row in (proc / "cgroup").read_text().splitlines()]
             env = dict(item.split(b"=", 1) for item in (proc / "environ").read_bytes().split(b"\0") if b"=" in item)
-            if direct in groups or (any(g.startswith(user) for g in groups) and env.get(b"XDG_SESSION_ID") == identifier.encode()):
-                return {key: os.fsdecode(env.get(key.encode(), b"")) for key in ("DISPLAY", "XAUTHORITY")}
+            if (any(g == direct or g.startswith(direct + "/") for g in groups)
+                    or (any(g.startswith(user) for g in groups) and env.get(b"XDG_SESSION_ID") == identifier.encode())):
+                return family, {key: os.fsdecode(env.get(key.encode(), b"")) for key in ("DISPLAY", "XAUTHORITY")}
         except (FileNotFoundError, PermissionError, ProcessLookupError):
             continue
-    return None
+    return None, {}
 
 
 def active_seat(root=Path("/")):
@@ -73,7 +80,8 @@ def active_seat(root=Path("/")):
     raw = run(login, "show-session", identifier, "--no-pager")
     session = dict(row.split("=", 1) for row in raw.splitlines() if "=" in row)
     require(session.get("Id") == identifier and session.get("Seat") == "seat0" and session.get("Active") == "yes"
-            and session.get("Remote") == "no" and session.get("Type") in ("x11", "wayland"),
+            and session.get("Remote") == "no" and session.get("Scope") == f"session-{identifier}.scope"
+            and int(session.get("VTNr") or "0") > 0 and session.get("Type") in ("x11", "wayland"),
             "active seat is not an attached graphical session")
     uid = int(session["User"])
     user = pwd.getpwuid(uid)
@@ -82,16 +90,18 @@ def active_seat(root=Path("/")):
     greeter = role == ("greeter", "gdm-launch-environment") and user.pw_name == "gdm"
     logged_in = role in (("user", "gdm-password"), ("user", "gdm-autologin"),
                          ("user", "sparkwerx-greetd")) and uid >= 1000
-    require(greeter or logged_in, "waiting for GDM or the logged-in GNOME desktop")
-    env = gnome_environment(identifier, uid, root)
+    require(greeter or logged_in, "waiting for the display manager or an authenticated desktop")
+    family, env = compositor_environment(identifier, uid, root)
     # Desktop can be empty on GDM. Its trusted logind record and canonical
     # account-owned Xauthority are sufficient when logind publishes DISPLAY.
     desktop = session.get("Desktop", "").lower()
     known_gnome = re.fullmatch(r"(ubuntu|gnome|gnome-classic)(-(xorg|wayland))?", desktop)
-    require(greeter or known_gnome or env is not None, "waiting for the session's GNOME Shell")
     if session["Type"] == "wayland":
+        require(greeter or known_gnome or desktop in ("hyprland", "umbriel", "sparkwerx-hyprland", "sparkwerx-noctalia")
+                or family in ("gnome", "hyprland", "umbriel"), "waiting for a supported attached compositor")
         return Seat(identifier, uid, user.pw_name, "wayland")
-    display = session.get("Display") or (env or {}).get("DISPLAY")
+    require(greeter or known_gnome or family == "gnome", "waiting for GDM or the logged-in GNOME X11 desktop")
+    display = session.get("Display") or env.get("DISPLAY")
     require(re.fullmatch(r":[0-9]+(?:\.[0-9]+)?", display or ""), "waiting for the local X display")
     auth = f"/run/user/{uid}/gdm/Xauthority"
     if env:
