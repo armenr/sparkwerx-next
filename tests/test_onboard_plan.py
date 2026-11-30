@@ -694,13 +694,26 @@ class OnboardPlanTests(unittest.TestCase):
         code, report = self.cli(PILOT, SIBLING)
         self.assertEqual(code, 0, report)
         self.assertIn("Qualification record for this boot and setup: absent", report)
+        self.assertIn("The eligible RoCE GIDs differ from the saved receipt on destination 1", report)
+        code, report = self.cli(SIBLING, PILOT)
+        self.assertEqual(code, 0, report)
+        self.assertIn("The eligible RoCE GIDs differ from the saved receipt on destination 2", report)
+        self.peers[SIBLING]["gid_fixture"] = "also-changed"
+        code, report = self.cli(PILOT, SIBLING)
+        self.assertEqual(code, 0, report)
+        self.assertIn("The eligible RoCE GIDs differ from the saved receipt on both destinations", report)
+        del self.peers[SIBLING]["gid_fixture"]
         del self.peers[PILOT]["gid_fixture"]
+        code, report = self.cli(PILOT, SIBLING)
+        self.assertEqual(code, 0, report)
+        self.assertIn("Qualification record for this boot and setup: present", report)
 
         self.environment_receipt(PILOT).write_text("e" * 64)
         code, report = self.cli(PILOT, SIBLING)
         self.assertEqual(code, 0, report)
         self.assert_plan(report, "no-change")
         self.assertIn("Qualification record for this boot and setup: absent", report)
+        self.assertIn("The saved setup fingerprint differs", report)
         self.assert_existing_fabric_calls(environment=("status",))
 
     def test_unreadable_user_environment_blocks_overall_plan_without_changing_fabric_plan(self):

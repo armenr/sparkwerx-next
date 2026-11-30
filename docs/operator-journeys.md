@@ -61,6 +61,8 @@ For a declared pair, use the same release on a workstation authorized for both l
 
 Use the `--runtime-bundle` option throughout if the deployment selected one. Read-only planning checks node identities, roles, cable, runtimes and available proof. Apply requires both roles to be locally ready, runs a fresh collective over the existing fabric, writes matching membership evidence on both machines and rereads it. A settled pair reports `Join plan: no-change`. A standalone `qualify` or generic pair `onboard` result cannot renew the two role records.
 
+If the fabric and configuration plans show `no-change` but the join plan requests fresh proof, read the reason beneath the qualification record. When a live RoCE GID table is unavailable, check connectivity and repeat the read-only plan. When eligible GIDs differ from the receipt, the plan identifies the affected destination. Run the plan again to see whether the difference persists. A transient difference can clear without an apply. If the setup fingerprint changed or the live GIDs consistently differ, use `cluster join --apply` to qualify the current pair and record its result on both members.
+
 If tailnet policy denies a direct SSH connection from the joining Spark to the first, the local wizard can finish its local baseline and print the workstation join command. Confirm the local GPU passed before switching controllers. A denial need not change either account's SSH authorization.
 
 ## Return visits and recovery
