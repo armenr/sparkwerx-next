@@ -8,8 +8,10 @@ assert stdenv.hostPlatform.system == "aarch64-linux";
 assert sunshine.version == "2026.914.233613";
 upstream.overrideAttrs (old: {
   pname = "sparkwerx-sunshine-attached";
-  passthru = (old.passthru or { }) // { strictWlrOutput = true; };
-  patches = (old.patches or [ ]) ++ [ ./gb10-cuda.patch ./loopback-admin.patch ./strict-wlr-output.patch ];
+  passthru = (old.passthru or { }) // { strictWlrOutput = true; moonlightPresets = true; };
+  patches = (old.patches or [ ]) ++ [
+    ./gb10-cuda.patch ./loopback-admin.patch ./strict-wlr-output.patch ./app-wlr-output.patch
+  ];
   cmakeFlags = old.cmakeFlags ++ [
     (lib.cmakeBool "SUNSHINE_ENABLE_CUDA" true)
     (lib.cmakeBool "CUDA_FAIL_ON_MISSING" true)

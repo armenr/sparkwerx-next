@@ -1,0 +1,461 @@
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index 8e33cad..b6d0624 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -1329,6 +1329,7 @@ namespace nvhttp {
+    * @param request HTTP request data from the client.
+    */
+   void launch(bool &host_audio, resp_https_t response, req_https_t request) {
++    std::lock_guard admission(rtsp_stream::app_session_mutex);
+     print_req<SunshineHTTPS>(request);
+ 
+     pt::ptree tree;
+@@ -1363,7 +1364,17 @@ namespace nvhttp {
+       return;
+     }
+ 
+-    auto appid = util::from_view(get_arg(args, "appid"));
++    const auto requested_id = get_arg(args, "appid");
++    auto appid = util::from_view(requested_id);
++    const auto &apps = proc::proc.get_apps();
++    const bool routed_catalog = std::ranges::any_of(apps, [](const auto &app) { return !app.wlr_output.empty(); });
++    const auto app = std::ranges::find(apps, requested_id, &proc::ctx_t::id);
++    if ((routed_catalog || appid > 0) && app == apps.end()) {
++      tree.put("root.gamesession", 0);
++      tree.put("root.<xmlattr>.status_code", 404);
++      tree.put("root.<xmlattr>.status_message", "Unknown application ID");
++      return;
++    }
+ 
+     auto current_appid = proc::proc.running();
+     if (current_appid > 0) {
+@@ -1376,6 +1387,15 @@ namespace nvhttp {
+ 
+     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+     auto launch_session = make_launch_session(host_audio, args);
++    if (routed_catalog && (rtsp_stream::launch_pending() || rtsp_stream::session_count() > 0)) {
++      tree.put("root.gamesession", 0);
++      tree.put("root.<xmlattr>.status_code", 503);
++      tree.put("root.<xmlattr>.status_message", "Previous session is still active");
++      return;
++    }
++    if (app != apps.end()) {
++      launch_session->wlr_output = app->wlr_output;
++    }
+ 
+     if (rtsp_stream::session_count() == 0) {
+       // The display should be restored in case something fails as there are no other sessions.
+@@ -1390,7 +1410,7 @@ namespace nvhttp {
+       // encoder matches the active GPU (which could have changed
+       // due to hotplugging, driver crash, primary monitor change,
+       // or any number of other factors).
+-      if (video::probe_encoders()) {
++      if (video::probe_encoders(launch_session->wlr_output)) {
+         tree.put("root.<xmlattr>.status_code", 503);
+         tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
+         tree.put("root.gamesession", 0);
+@@ -1432,6 +1452,9 @@ namespace nvhttp {
+       )
+     );
+     tree.put("root.gamesession", 1);
++    if (routed_catalog) {
++      launch_session->app_generation = proc::app_generation.load();
++    }
+ 
+     rtsp_stream::launch_session_raise(launch_session);
+ 
+@@ -1447,6 +1470,7 @@ namespace nvhttp {
+    * @param request HTTP request data from the client.
+    */
+   void resume(bool &host_audio, resp_https_t response, req_https_t request) {
++    std::lock_guard admission(rtsp_stream::app_session_mutex);
+     print_req<SunshineHTTPS>(request);
+ 
+     pt::ptree tree;
+@@ -1491,6 +1515,27 @@ namespace nvhttp {
+       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+     }
+     const auto launch_session = make_launch_session(host_audio, args);
++    launch_session->appid = current_appid;
++    launch_session->wlr_output = proc::proc.running_wlr_output();
++    const auto &apps = proc::proc.get_apps();
++    if (std::ranges::any_of(apps, [](const auto &app) { return !app.wlr_output.empty(); })) {
++      launch_session->app_generation = proc::app_generation.load();
++      if (rtsp_stream::launch_pending()) {
++        tree.put("root.resume", 0);
++        tree.put("root.<xmlattr>.status_code", 503);
++        tree.put("root.<xmlattr>.status_message", "Previous session handshake is still pending");
++        return;
++      }
++      if (!no_active_sessions && !launch_session->wlr_output.empty()) {
++        const auto names = platf::display_names(platf::mem_type_e::system);
++        if (config::video.capture != "wlr" || std::ranges::count(names, launch_session->wlr_output) != 1) {
++          tree.put("root.resume", 0);
++          tree.put("root.<xmlattr>.status_code", 503);
++          tree.put("root.<xmlattr>.status_message", "Required WLR output unavailable");
++          return;
++        }
++      }
++    }
+ 
+     if (no_active_sessions) {
+       // We want to prepare display only if there are no active sessions at
+@@ -1502,7 +1547,7 @@ namespace nvhttp {
+       // encoder matches the active GPU (which could have changed
+       // due to hotplugging, driver crash, primary monitor change,
+       // or any number of other factors).
+-      if (video::probe_encoders()) {
++      if (video::probe_encoders(launch_session->wlr_output)) {
+         tree.put("root.resume", 0);
+         tree.put("root.<xmlattr>.status_code", 503);
+         tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
+@@ -1544,6 +1589,7 @@ namespace nvhttp {
+    * @param request HTTP request data from the client.
+    */
+   void cancel(resp_https_t response, req_https_t request) {
++    std::lock_guard admission(rtsp_stream::app_session_mutex);
+     print_req<SunshineHTTPS>(request);
+ 
+     pt::ptree tree;
+diff --git a/src/platform/linux/misc.cpp b/src/platform/linux/misc.cpp
+index ca32309..69526aa 100644
+--- a/src/platform/linux/misc.cpp
++++ b/src/platform/linux/misc.cpp
+@@ -1290,6 +1290,14 @@ namespace platf {
+   }
+ 
+   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
++    if (!config.wlr_output.empty()) {
++#ifdef SUNSHINE_BUILD_WAYLAND
++      if (sources[source::WAYLAND] && ::config::video.capture == "wlr") {
++        return wl_display(hwdevice_type, display_name, config);
++      }
++#endif
++      return nullptr;
++    }
+     // Please ensure that KMS followed by CUDA remains at the top so that we can
+     // drop DRM worker privileges once neither backend requires it.
+ 
+diff --git a/src/platform/linux/wlgrab.cpp b/src/platform/linux/wlgrab.cpp
+index 5b63b28..6ba985a 100644
+--- a/src/platform/linux/wlgrab.cpp
++++ b/src/platform/linux/wlgrab.cpp
+@@ -105,8 +105,8 @@ namespace wl {
+       // Resolve the configured connector on this fresh registry before any capture.
+       const std::string_view configured {::config::video.output_name};
+       constexpr auto strict_prefix = "strict:"sv;
+-      if (configured.starts_with(strict_prefix)) {
+-        const auto target = configured.substr(strict_prefix.size());
++      if (!config.wlr_output.empty() || configured.starts_with(strict_prefix)) {
++        const std::string_view target = config.wlr_output.empty() ? configured.substr(strict_prefix.size()) : std::string_view(config.wlr_output);
+         monitor = nullptr;
+         for (const auto &candidate : interface.monitors) {
+           if (!target.empty() && candidate->name == target) {
+diff --git a/src/process.cpp b/src/process.cpp
+index 8a35cca..31971d7 100644
+--- a/src/process.cpp
++++ b/src/process.cpp
+@@ -44,6 +44,7 @@ namespace proc {
+   using namespace std::literals;
+   namespace pt = boost::property_tree;
+ 
++  std::atomic_uint64_t app_generation {1};
+   proc_t proc;  ///< Global process registry used to track and terminate child processes.
+ 
+   /**
+@@ -320,6 +321,7 @@ namespace proc {
+   }
+ 
+   void proc_t::terminate() {
++    ++app_generation;
+     input::terminate_gamepads();
+     std::error_code ec;
+     placebo = false;
+@@ -762,6 +764,14 @@ namespace proc {
+           ctx.image_path = parse_env_val(this_env, *image_path);
+         }
+ 
++        if (auto name = app_node.get_child_optional("sparkwerx-output")) {
++          const auto &value = name->data();
++          if (!name->empty() || value.empty() || value.size() > 128 ||
++              value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") != std::string::npos) {
++            throw std::runtime_error("Invalid sparkwerx-output connector in app catalog");
++          }
++          ctx.wlr_output = value;
++        }
+         ctx.elevated = elevated.value_or(false);
+         ctx.auto_detach = auto_detach.value_or(true);
+         ctx.wait_all = wait_all.value_or(true);
+@@ -802,6 +812,7 @@ namespace proc {
+     auto proc_opt = proc::parse(file_name);
+ 
+     if (proc_opt) {
++      ++app_generation;
+       proc = std::move(*proc_opt);
+     }
+   }
+diff --git a/src/process.h b/src/process.h
+index 75a9de0..add03ee 100644
+--- a/src/process.h
++++ b/src/process.h
+@@ -76,6 +76,7 @@ namespace proc {
+     std::string working_dir;  ///< Working dir.
+     std::string output;  ///< Captured output from the launched process.
+     std::string image_path;  ///< Image path.
++    std::string wlr_output;  ///< Optional literal output from the trusted app catalog.
+     std::string id;  ///< Stable identifier for the configured application.
+     bool elevated;  ///< Whether the process should be launched elevated.
+     bool auto_detach;  ///< Whether the process should detach automatically.
+@@ -118,6 +119,7 @@ namespace proc {
+      * @return `_app_id` if a process is running, otherwise returns `0`
+      */
+     int running();
++    const std::string &running_wlr_output() const { return _app.wlr_output; }
+ 
+     ~proc_t();
+ 
+@@ -216,5 +218,6 @@ namespace proc {
+    */
+   void terminate_process_group(boost::process::v1::child &proc, boost::process::v1::group &group, std::chrono::seconds exit_timeout);
+ 
++  extern std::atomic_uint64_t app_generation;
+   extern proc_t proc;
+ }  // namespace proc
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+index c7135dd..df948c9 100644
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -27,6 +27,7 @@ extern "C" {
+ #include "input.h"
+ #include "logging.h"
+ #include "network.h"
++#include "process.h"
+ #include "rtsp.h"
+ #include "stream.h"
+ #include "sync.h"
+@@ -593,18 +594,22 @@ namespace rtsp_stream {
+      * @param launch_session Streaming session information.
+      */
+     void session_raise(std::shared_ptr<launch_session_t> launch_session) {
++      std::lock_guard lock(pending_mutex);
+       // If a launch event is still pending, don't overwrite it.
+       if (launch_event.view(0s)) {
+         return;
+       }
+ 
+       // Raise the new launch session to prepare for the RTSP handshake
++      auto id = launch_session->id;
+       launch_event.raise(std::move(launch_session));
+ 
+       // Arm the timer to expire this launch session if the client times out
+       raised_timer.expires_after(config::stream.ping_timeout);
+-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
+-        if (!ec) {
++      raised_timer.async_wait([this, id](const boost::system::error_code &ec) {
++        std::lock_guard lock(pending_mutex);
++        auto pending = launch_event.view(0s);
++        if (!ec && pending && pending->id == id) {
+           auto discarded = launch_event.pop(0s);
+           if (discarded) {
+             BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
+@@ -618,11 +623,12 @@ namespace rtsp_stream {
+      * @param launch_session_id The ID of the session to clear.
+      */
+     void session_clear(uint32_t launch_session_id) {
++      std::lock_guard lock(pending_mutex);
+       // We currently only support a single pending RTSP session,
+       // so the ID should always match the one for that session.
+       auto launch_session = launch_event.view(0s);
+       if (launch_session) {
+-        if (launch_session->id != launch_session_id) {
++        if (launch_session_id != 0 && launch_session->id != launch_session_id) {
+           BOOST_LOG(error) << "Attempted to clear unexpected session: "sv << launch_session_id << " vs "sv << launch_session->id;
+         } else {
+           raised_timer.cancel();
+@@ -640,6 +646,7 @@ namespace rtsp_stream {
+       return (int) _session_slots->size();
+     }
+ 
++    std::mutex pending_mutex;
+     safe::event_t<std::shared_ptr<launch_session_t>> launch_event;  ///< Launch event.
+ 
+     /**
+@@ -757,7 +764,12 @@ namespace rtsp_stream {
+     return server.session_count();
+   }
+ 
++  bool launch_pending() {
++    return static_cast<bool>(server.launch_event.view(0s));
++  }
++
+   void terminate_sessions() {
++    server.session_clear(0);
+     server.clear(true);
+     input::terminate_gamepads();
+   }
+@@ -1299,6 +1311,15 @@ namespace rtsp_stream {
+       return;
+     }
+ 
++    std::lock_guard admission(app_session_mutex);
++    if (session.app_generation) {
++      const auto pending = server->launch_event.view(0s);
++      if (!pending || pending->id != session.id || proc::app_generation != session.app_generation) {
++        respond(sock, session, &option, 454, "Session Not Found", req->sequenceNumber, {});
++        return;
++      }
++    }
++    config.monitor.wlr_output = session.wlr_output;
+     auto stream_session = stream::session::alloc(config, session);
+     server->insert(stream_session);
+ 
+diff --git a/src/rtsp.h b/src/rtsp.h
+index 8fa8dd6..24b5230 100644
+--- a/src/rtsp.h
++++ b/src/rtsp.h
+@@ -6,12 +6,17 @@
+ 
+ // standard includes
+ #include <atomic>
++#include <mutex>
+ 
+ // local includes
+ #include "crypto.h"
+ #include "thread_safe.h"
+ 
+ namespace rtsp_stream {
++  // Serialize app changes against final RTSP admission, without locking the capture thread.
++  inline std::mutex app_session_mutex;
++  bool launch_pending();
++
+   constexpr auto RTSP_SETUP_PORT = 21;  ///< GameStream base-port offset used for the RTSP setup listener.
+ 
+   /**
+@@ -27,6 +32,8 @@ namespace rtsp_stream {
+     uint32_t control_connect_data;  ///< Client-provided token used when connecting the control channel.
+ 
+     bool host_audio;  ///< Whether host audio should be played locally.
++    std::string wlr_output;  ///< Immutable capture route, supplied by HTTPS app selection.
++    uint64_t app_generation {};  ///< Used by routed catalogs to discard superseded handshakes.
+     std::string unique_id;  ///< Moonlight client unique identifier for this launch request.
+     int width;  ///< Frame or display width in pixels.
+     int height;  ///< Frame or display height in pixels.
+diff --git a/src/video.cpp b/src/video.cpp
+index 843a19a..7c16332 100644
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -3065,7 +3065,7 @@ namespace video {
+   /**
+    * @brief Validate encoder before it is used.
+    */
+-  bool validate_encoder(encoder_t &encoder, bool expect_failure) {
++  bool validate_encoder(encoder_t &encoder, bool expect_failure, const std::string &wlr_output) {
+     const auto output_name {display_device::map_output_name(config::video.output_name)};
+     std::shared_ptr<platf::display_t> disp;
+ 
+@@ -3086,6 +3086,7 @@ namespace video {
+     config_t config_autoselect {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0, 0, 0};
+ 
+     // If the encoder isn't supported at all (not even H.264), bail early
++    config_max_ref_frames.wlr_output = config_autoselect.wlr_output = wlr_output;
+     reset_display(disp, encoder.platform_formats->dev_type, output_name, config_autoselect);
+     if (!disp) {
+       return false;
+@@ -3177,7 +3178,7 @@ namespace video {
+     // Test HDR and YUV444 support
+     {
+       auto test_yuv444 = [&](auto &flag_map, auto video_format) {
+-        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 1, video_format, 0, 1, 0};
++        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 1, video_format, 0, 1, 0, wlr_output};
+ 
+         reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
+         if (!disp) {
+@@ -3197,7 +3198,7 @@ namespace video {
+       };
+ 
+       auto test_yuv420_hdr = [&](auto &flag_map, auto video_format) {
+-        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 0, 0};
++        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 0, 0, wlr_output};
+ 
+         reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
+         if (!disp) {
+@@ -3217,7 +3218,7 @@ namespace video {
+       };
+ 
+       auto test_yuv444_hdr = [&](auto &flag_map, auto video_format) {
+-        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 1, 0};
++        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 1, 0, wlr_output};
+ 
+         reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
+         if (!disp) {
+@@ -3263,16 +3264,21 @@ namespace video {
+     return true;
+   }
+ 
+-  int probe_encoders() {
++  int probe_encoders(const std::string &wlr_output) {
+     if (!allow_encoder_probing()) {
+       // Error already logged
+       return -1;
+     }
+ 
++    // Recheck the actual named capture device even when the encoder capabilities are cached.
+     auto encoder_list = encoders;
+ 
+     // If we already have a good encoder, check to see if another probe is required
+     if (chosen_encoder && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
++      if (!wlr_output.empty()) {
++        config_t probe {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0, 0, 0, wlr_output};
++        return platf::display(chosen_encoder->platform_formats->dev_type, wlr_output, probe) ? 0 : -1;
++      }
+       return 0;
+     }
+ 
+@@ -3324,7 +3330,7 @@ namespace video {
+ 
+         if (encoder->name == config::video.encoder) {
+           // Remove the encoder from the list entirely if it fails validation
+-          if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
++          if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, wlr_output)) {
+             pos = encoder_list.erase(pos);
+             break;
+           }
+@@ -3353,7 +3359,7 @@ namespace video {
+         auto encoder = *pos;
+ 
+         // Remove the encoder from the list entirely if it fails validation
+-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
++        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, wlr_output)) {
+           pos = encoder_list.erase(pos);
+           continue;
+         }
+@@ -3400,7 +3406,7 @@ namespace video {
+         // If we've used a previous encoder and it's not this one, we expect this encoder to
+         // fail to validate. It will use a slightly different order of checks to more quickly
+         // eliminate failing encoders.
+-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
++        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, wlr_output)) {
+           pos = encoder_list.erase(pos);
+           continue;
+         }
+diff --git a/src/video.h b/src/video.h
+index 63f3cf5..f8da492 100644
+--- a/src/video.h
++++ b/src/video.h
+@@ -39,6 +39,7 @@ namespace video {
+     int dynamicRange;  ///< Encoding color depth: 0 = 8-bit, 1 = 10-bit.
+     int chromaSamplingType;  ///< Chroma sampling type: 0 = 4:2:0, 1 = 4:4:4.
+     int enableIntraRefresh;  ///< Intra refresh setting: 0 = disabled, 1 = enabled.
++    std::string wlr_output {};  ///< Required capture connector inherited from the authorized app.
+   };
+ 
+   namespace amf {
+@@ -723,7 +724,7 @@ namespace video {
+    * @warning This is only safe to call when there is no client actively streaming.
+    * @return 0 when a usable encoder is selected; nonzero when probing fails.
+    */
+-  int probe_encoders();
++  int probe_encoders(const std::string &wlr_output = {});
+ 
+   // Several NTSC standard refresh rates are hardcoded here, because their
+   // true rate requires a denominator of 1001. ffmpeg's av_d2q() would assume it could
