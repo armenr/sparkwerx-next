@@ -61,6 +61,7 @@
         inherit (assistantPackages) codex claude-code chatgpt claude-desktop;
         desktop-policy = desktops.chatgpt.policyManager;
         local-sessions = localSessions;
+        sunshine-attached = gpuPackages.callPackage ./nix/remote-desktop { };
         session-greeter = localSessions.greeterBundle;
         firmware = userPackages.callPackage ./nix/firmware { operator = operatorFor "aarch64-linux"; };
         sudo-policy = userPackages.callPackage ./nix/sudo-policy { };
