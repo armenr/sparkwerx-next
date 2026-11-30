@@ -34,6 +34,16 @@ Read `gdm.sessionRoute.action` in the plan or status before logging out.
 
 GDM can cache its session list in the current greeter process. If the route is `verify-at-gdm` and an entry is absent at a fresh login screen, inspect the effective policy and refresh GDM during a planned console maintenance window. Select Ubuntu again at GDM to return to GNOME.
 
+### When NVIDIA modesetting is off
+
+If the privileged preflight reports NVIDIA DRM modesetting disabled, keep GDM selected. On the pilot this condition left the GB10 with zero connectors even though the factory framebuffer was driving HDMI. An attached one-boot test can establish whether this Spark exposes the required output.
+
+1. Save local work, confirm the stock Ubuntu login works, and arrange a reboot of this Spark with the operator present. On a pair, account for the interruption of two-node GPU work.
+2. At the DGX GRUB menu, highlight the normal vendor boot entry and press **E**. On its kernel command line, set `nvidia-drm.modeset=1` for this boot. Preserve the selected kernel, initrd and other arguments. **Ctrl+X** boots the edited entry. **Esc** discards the edit. [DGX boot menu](https://docs.nvidia.com/dgx/dgx-spark/boot-repair.html#boot-from-the-grub-menu) · [GRUB menu entry editor](https://www.gnu.org/software/grub/manual/grub/grub.html#Menu-entry-editor)
+3. On return, repeat the privileged preflight and check the GB10 has a connected output with advertised modes. At GDM, select the account, open its gear menu and inspect the choices before entering the password. If the factory policy allows Wayland, try the two desktops directly from GDM. Preview a separate Noctalia Greeter trial only after stock GNOME and its recovery path work.
+
+The physical pilot tested the same single kernel argument through a temporary GRUB entry. The next ordinary boot follows the factory entry. The greeter trial's ten-minute timer returns to GDM within the current boot. Keeping the kernel option across boots requires a separate per-node decision. [Measured pilot result](qualification.md#attached-console-on-november-30)
+
 ## Attended console checks
 
 Start at the physical factory GDM screen. Choose the stock Ubuntu entry and sign in. Open Activities, a terminal and Files. In the separate administrative terminal on the same Spark identify the active physical login. Expect `Seat=seat0`, `Active=yes`, `Service=gdm-password` (or `gdm-autologin`) and the appropriate `Type`. Record whether the factory login is X11 or Wayland. Log out and observe the return to GDM.
@@ -117,6 +127,6 @@ Disposable ARM64 checks covered the following paths.
 - The native Noctalia lock-screen helper accepted a correct disposable account password, rejected a wrong one and refused an incompatible protocol. A native greetd trial authenticated an ordinary fixture account through the real IPC and host PAM stack. With Noble’s Ubuntu session files, the pinned greeter distinguished the Ubuntu on Xorg choice. On that path an authenticated child reached a `startx` capture fixture with Ubuntu’s GNOME session command, the factory X server, seat0 and VT1.
 - On a software Wayland test display, the real Noctalia Shell answered its IPC status query. The ARM64 EGL client also identified Mesa llvmpipe over a disposable Weston display, which the physical verification rejects.
 
-Console rendering, physical lock/unlock, screen sharing, durable greeter selection and return to GNOME require a run on the target Spark.
+On November 30 the owner verified the corrected Noctalia greeter, Umbriel desktop and Files on the pilot's attached monitor. The trial returned to the factory login screen at its deadline. Lock/unlock, an actual portal screencast, a fresh stock GNOME login after recovery and optional greeter retention have separate acceptance steps. [Attached-seat results and tested revisions](qualification.md#attached-console-on-november-30)
 
-Read-only observation on two Sparks on 2026-11-29 found the GB10 userspace and stock Ubuntu/GNOME Wayland and Xorg entries on both. The ordinary accounts could not read the kernel modeset parameter. One had inactive GDM and a runtime preference for Xorg. The other had active GDM with an explicit runtime `WaylandEnable=false` and an Xorg preference. Both had the distinct Ubuntu Xorg entry, executable factory `startx`, `xinit`, `xauth`, the X launcher and the Xorg server. A real seat login through each manager still needs to establish usability.
+Read-only observation on two Sparks on 2026-11-29 found the GB10 userspace and stock Ubuntu/GNOME Wayland and Xorg entries on both. The ordinary accounts could not read the kernel modeset parameter. One had inactive GDM and a runtime preference for Xorg. The other had active GDM with an explicit runtime `WaylandEnable=false` and an Xorg preference. Both had the distinct Ubuntu Xorg entry, executable factory `startx`, `xinit`, `xauth`, the X launcher and the Xorg server. On the pilot, enabling NVIDIA modesetting for a single boot exposed both SparkWerx choices in factory GDM. Check the actual card, connector and factory login before trialing a different manager.
