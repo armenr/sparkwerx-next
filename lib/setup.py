@@ -1,11 +1,12 @@
 """Guide a Spark through local setup and verify a declared two-node membership."""
 
+import argparse
 from contextlib import ExitStack
 from functools import cache, partial
 from pathlib import Path
 import uuid
 
-from . import commission, setup_artifacts, setup_state
+from . import commission, setup_artifacts, setup_state, setup_sudo
 from .transport import LOCAL
 
 
@@ -20,6 +21,8 @@ def add_parser(commands, destination):
     setup.add_argument("--role", choices=ROLES)
     setup.add_argument("--cluster-only", action="store_true",
                        help="stage management, GPU runtime and role membership on existing Sparks")
+    setup.add_argument("--passwordless-sudo", action=argparse.BooleanOptionalAction, default=None,
+                       help="set and remember passwordless sudo for the local sparkle admin (full setup default: on)")
     setup.add_argument("--cluster", help="new cluster name or the existing cluster's handoff")
     setup.add_argument("--peer", type=destination, help="permitted USER@DNS of the first Spark for joining")
     setup.add_argument("--port", type=int, choices=(0, 1), help="QSFP socket on both Sparks (default 0)")
@@ -311,6 +314,8 @@ def run(args):
 
 def run_local(args, program, runtime):
     from . import setup_providers
+    if args.cluster_only and args.passwordless_sudo is not None:
+        raise ValueError("Choose full setup to change the passwordless sudo preference.")
     saved = setup_state.read()
     role = role_selection(args, saved)
     fields = intent_fields(args, role, saved)
@@ -336,12 +341,15 @@ def run_local(args, program, runtime):
     if not saved or saved["role"] != role:
         from .firmware_topology import ensure_role_transition
         ensure_role_transition()
-    stage = setup_providers.plan(role, cluster_only=cluster_only)
+    preference = None if cluster_only else setup_sudo.select(node["account"], args.passwordless_sudo)
+    stage = setup_providers.plan(role, cluster_only=cluster_only, sudo_preference=preference)
     if stage not in ("no-change", "changes", "insufficient", setup_artifacts.NEEDS_ADMIN):
         raise ValueError("The local baseline provider returned an unknown plan")
     commission.handle_standalone(node, "plan", runtime.for_peer(LOCAL, apply=False))
     scope_ready = local_ready(node, saved) and (cluster_only or saved["ready_scope"] == "full")
     states = [stage, node["environment_status"], "no-change" if saved == proposed and scope_ready else "changes"]
+    if preference and preference.changed:
+        states.append("changes")
     overall = setup_providers.summary(states)
     print("Local setup plan:", overall)
     if args.action == "plan":
@@ -374,7 +382,10 @@ def run_local(args, program, runtime):
         print("Resolve the reported refusal and repeat setup to review a new plan.")
         return 1
     with setup_state.local_apply_lock():
-        return apply_local(node, fields, proposed, contact, program, runtime, cluster_only=cluster_only)
+        if preference:
+            preference.check_current()
+        return apply_local(node, fields, proposed, contact, program, runtime, cluster_only=cluster_only,
+                           sudo_preference=preference)
 
 
 def begin_local_check(node, previous):
@@ -390,13 +401,14 @@ def begin_local_check(node, previous):
     return begin
 
 
-def apply_local(node, fields, proposed, contact, program, runtime, *, cluster_only=False):
+def apply_local(node, fields, proposed, contact, program, runtime, *, cluster_only=False, sudo_preference=None):
     from . import setup_providers
     role = proposed["role"]
     fields["cluster"] = proposed["cluster"]
     previous = setup_state.save_intent(node["gpu_digest"], **fields)
     begin = begin_local_check(node, previous)
-    if setup_providers.apply(role, cluster_only=cluster_only, invalidate_readiness=begin):
+    if setup_providers.apply(role, cluster_only=cluster_only, invalidate_readiness=begin,
+                             sudo_preference=sudo_preference):
         print("Local setup incomplete. Rerun setup after completing the reported provider step.")
         return 1
     begin()  # The next stage can replace NCCL and must prove local GPU readiness again.
