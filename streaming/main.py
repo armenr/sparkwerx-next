@@ -17,6 +17,7 @@ BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
 from sessions import graphics
 from sessions.graphics import require
+from streaming import virtual
 from streaming.seat import active_seat, run, tailscale_address
 from streaming.wake import current, retained_capture, wake_display
 from streaming.storage import GROUP, STATE, atomic, input_grant, prepare_identity, private_state, service_group
@@ -131,6 +132,9 @@ def configuration(seat, address, devices, x11_backend):
         "file_state": IDENTITY / "state.json", "credentials_file": IDENTITY / "admin-state.json",
         "log_path": "/run/sparkwerx-sunshine-capture/sunshine.log",
     }
+    if seat.virtual_output:
+        require(virtual.NAME.fullmatch(seat.virtual_output), "invalid managed virtual output name")
+        values.update(capture="wlr", output_name="strict:" + seat.virtual_output)
     if seat.kind == "wayland":
         values["adapter_name"] = devices["renderD"]
     return "".join(f"{k} = {v}\n" for k, v in values.items()).encode()
@@ -140,6 +144,9 @@ def capture_args(seat, devices, selected, driver_env):
     env = dict(driver_env, HOME=str(RUNTIME / "home"), XDG_CONFIG_HOME=str(RUNTIME / "home/.config"),
                XDG_CACHE_HOME="/run/sparkwerx-sunshine-capture", XDG_RUNTIME_DIR="/run/sparkwerx-sunshine-capture",
                XDG_SESSION_TYPE=seat.kind, XDG_SESSION_ID=seat.session, XDG_SEAT="seat0")
+    kms = seat.kind == "wayland" and not seat.virtual_output
+    if seat.virtual_output:
+        env["SPARKWERX_VIRTUAL_OUTPUT"] = seat.virtual_output
     props = ["User=" + str(seat.uid), "SupplementaryGroups=" + GROUP + " render",
              "PartOf=" + MASTER, "After=" + MASTER, "NoNewPrivileges=yes", "UMask=0077",
              "ProtectSystem=strict", "ProtectHome=tmpfs", "PrivateTmp=yes", "PrivateMounts=yes", "ProtectKernelModules=yes",
@@ -150,8 +157,8 @@ def capture_args(seat, devices, selected, driver_env):
              "IPAddressDeny=any", "IPAddressAllow=127.0.0.1/32", "IPAddressAllow=100.64.0.0/10", "DevicePolicy=closed",
              "RuntimeDirectory=sparkwerx-sunshine-capture", "RuntimeDirectoryMode=0700",
              f"BindPaths={STATE / 'identity'}:{IDENTITY}", f"ReadWritePaths={IDENTITY}",
-             "CapabilityBoundingSet=" + ("CAP_SYS_ADMIN" if seat.kind == "wayland" else ""),
-             "AmbientCapabilities=" + ("CAP_SYS_ADMIN" if seat.kind == "wayland" else "")]
+             "CapabilityBoundingSet=" + ("CAP_SYS_ADMIN" if kms else ""),
+             "AmbientCapabilities=" + ("CAP_SYS_ADMIN" if kms else "")]
     if seat.kind == "x11":
         env.update(DISPLAY=seat.display, XAUTHORITY=seat.authority)
         props.extend(["BindReadOnlyPaths=" + seat.authority, "BindReadOnlyPaths=/tmp/.X11-unix"])
@@ -165,6 +172,7 @@ def capture_args(seat, devices, selected, driver_env):
         props.append("BindReadOnlyPaths=" + pulse)
         env["PULSE_SERVER"] = "unix:" + pulse + "/native"
     allowed = [Path("/dev/uinput"), devices["renderD"]]
+    # The NVENC CUDA/GBM importer also opens this GPU’s primary node for WLR.
     if seat.kind == "wayland":
         allowed.append(devices["card"])
     allowed.extend(Path("/dev") / node for node in ("nvidia0", "nvidiactl", "nvidia-uvm", "nvidia-modeset"))
@@ -184,9 +192,14 @@ def target():
 FAILURES = (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError)
 
 
+def capture_target():
+    seat, address = target()
+    return virtual.select(seat), address
+
+
 def reconcile(previous, selected, env, backend):
     try:
-        observed = target()
+        observed = capture_target()
     except FAILURES as error:
         if previous:
             stop_capture()
@@ -203,9 +216,10 @@ def reconcile(previous, selected, env, backend):
     stop_capture()
     seat, address = observed
     try:
-        devices = graphics.require_greeter_kms() if seat.kind == "wayland" else graphics.gpu()
+        devices = (graphics.require_greeter_kms() if seat.kind == "wayland" and not seat.virtual_output
+                   else graphics.gpu())
         atomic(RUNTIME / "sunshine.conf", configuration(seat, address, devices, backend), 0o644)
-        if target() != observed:
+        if capture_target() != observed:
             return None, "seat changed during capture preparation"
     except FAILURES as error:
         return None, str(error)
@@ -215,7 +229,8 @@ def reconcile(previous, selected, env, backend):
         stop_capture()
         # Do not relaunch a failing capture repeatedly on the same desktop.
         return observed, str(error)
-    print(f"Started {seat.kind} capture for the active seat0 session.", flush=True)
+    mode = "virtual WLR" if seat.virtual_output else seat.kind
+    print(f"Started {mode} capture for the active seat0 session.", flush=True)
     return observed, None
 
 
@@ -323,6 +338,7 @@ def rollback():
         run(CTL, "stop", MASTER)
         run(CTL, "disable", MASTER)
     stop_capture()
+    virtual.attached()
     input_grant(tools(), grp.getgrnam(GROUP).gr_gid, False)
     UNIT.unlink(missing_ok=True)
     run(CTL, "daemon-reload")
@@ -331,13 +347,18 @@ def rollback():
     print("Capture stopped. Pairing identity retained.")
 
 
-def wake(package):
+def require_installed(package):
     spec = deployment()
     require(spec["package"] == package and "previous" not in spec, "use the currently installed seat controller")
     check_links({package})
     interim_off()
-    require(unit_info(MASTER)["ActiveState"] == "active", "apply the attached seat controller before requesting a wake")
+    require(unit_info(MASTER)["ActiveState"] == "active", "apply the seat controller before this action")
     capture_info()
+
+
+def wake(package):
+    require_installed(package)
+    require(not virtual.RECORD.exists(), "request attached before waking the physical display")
     seat, _ = target()
     wake_display(seat)
     child = capture_info()
@@ -353,12 +374,29 @@ def wake(package):
         print("The attached GB10 framebuffer is active. Fresh capture requested; reconnect in Moonlight.")
 
 
+def worker_source(pid):
+    if not pid.isdecimal() or int(pid) <= 0:
+        return "unverified"
+    try:
+        environment = (Path("/proc") / pid / "environ").read_bytes().split(b"\0")
+    except OSError:
+        return "unverified"
+    values = [item.partition(b"=")[2] for item in environment if item.startswith(b"SPARKWERX_VIRTUAL_OUTPUT=")]
+    if not values:
+        return "attached"
+    return "virtual" if len(values) == 1 and virtual.NAME.fullmatch(os.fsdecode(values[0])) else "unverified"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("plan")
     actions.add_parser("status")
     actions.add_parser("wake", help="wake the active GNOME Wayland display once and refresh stale KMS capture")
+    extend = actions.add_parser("virtual", help="create an extended output on the current ordinary Umbriel desktop")
+    for field in ("width", "height", "fps"):
+        extend.add_argument("--" + field, required=True, type=int)
+    actions.add_parser("attached", help="remove the managed virtual output and return to attached capture")
     change = actions.add_parser("apply")
     change.add_argument("--x11-backend", choices=("x11", "nvfbc"))
     change.add_argument("--retry", action="store_true", help="restart capture explicitly, including a stalled stream")
@@ -374,7 +412,9 @@ def main(argv=None):
             if child.get("ActiveState") == "active":
                 sockets = listeners(tailscale_address(), child.get("MainPID", "0"))
             print("Capture TCP listeners:", sockets)
-            print("Video and input require an attached Moonlight client check.")
+            if child.get("ActiveState") == "active":
+                print("Capture source:", worker_source(child.get("MainPID", "")))
+            print("Video and input require a Moonlight client check.")
             if args.action == "plan":
                 interim_off()
                 seat, _ = target()
@@ -385,22 +425,35 @@ def main(argv=None):
             follow()
         elif args.action == "_cleanup":
             stop_capture()
-            if (STATE / "input-acl.json").exists():
-                input_grant(tools(), grp.getgrnam(GROUP).gr_gid, False)
+            try:
+                virtual.attached()
+            finally:
+                if (STATE / "input-acl.json").exists():
+                    input_grant(tools(), grp.getgrnam(GROUP).gr_gid, False)
         else:
             package = str(BASE.parents[1])
             require(PKG.fullmatch(package), "run the selected flake's sunshine-seat package")
             if args.action == "rollback" and not STATE.exists():
                 print("No managed attached Sunshine controller.")
                 return 0
-            if args.action == "wake":
-                require(DEPLOY.is_file(), "apply the attached seat controller before requesting a wake")
+            if args.action in ("wake", "virtual", "attached"):
+                require(DEPLOY.is_file(), "apply the attached seat controller before this action")
             private_state()
             fd = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX)
                 if args.action == "apply":
                     apply(package, args.x11_backend, args.retry)
+                elif args.action == "virtual":
+                    require_installed(package)
+                    require(tools().get("strictWlrOutput") is True, "this Sunshine package lacks strict WLR output selection")
+                    seat, _ = target()
+                    virtual.activate(seat, args.width, args.height, args.fps)
+                    print("Owned virtual output verified. Reconnect once status shows virtual capture.")
+                elif args.action == "attached":
+                    require_installed(package)
+                    virtual.attached()
+                    print("Attached capture requested. Reconnect once status shows attached capture.")
                 elif args.action == "wake":
                     wake(package)
                 else:

@@ -32,6 +32,7 @@ class Seat:
     authority: str = ""
     wayland_socket: str = ""
     wayland_inode: int = 0
+    virtual_output: str = ""
 
 
 def tailscale_address():
