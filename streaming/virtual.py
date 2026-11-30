@@ -90,6 +90,11 @@ def outputs(owner):
     return layout
 
 
+def output_configuration(layout):
+    """Compare connector configuration across transient DPMS power changes."""
+    return {name: {key: value for key, value in row.items() if key != "powered"} for name, row in layout.items()}
+
+
 def base_layout(layout):
     active = [row for row in layout.values() if row["enabled"]]
     require(active and all(row["x"] >= 0 and row["y"] >= 0 and row["w"] > 0 and row["h"] > 0
@@ -111,7 +116,8 @@ def check_output(record, layout, *, creating=False):
             and virtual["scale"] == 1 and virtual["transform"] == "normal",
             "Umbriel has not exposed the requested independent 1x output to the right of the attached display")
     if creating:
-        require(others == record["before"], "attached output configuration changed during virtual output creation")
+        require(output_configuration(others) == output_configuration(record["before"]),
+                "attached output configuration changed during virtual output creation")
 
 
 def validate_mode(width, height, fps):

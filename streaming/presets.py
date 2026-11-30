@@ -32,7 +32,7 @@ def connected_outputs(card=None, sysfs=Path("/sys/class/drm")):
 
 
 def physical_outputs(layout, connected):
-    return [name for name, row in layout.items() if row["enabled"] and row["powered"] and row["mode"]
+    return [name for name, row in layout.items() if row["enabled"] and row["mode"]
                and f'{row["mode"][0]}x{row["mode"][1]}' in connected.get(name, ())]
 
 
@@ -99,7 +99,7 @@ def select(seat, attempts):
     # A changed layout or explicit retry may make creation viable after a refusal.
     # Keep an attached tile usable without repeatedly creating an unusable monitor.
     require(matches, "no connected GB10 output matches the active desktop to extend")
-    key = (seat, physical, json.dumps(layout, sort_keys=True))
+    key = (seat, physical, json.dumps(virtual.output_configuration(layout), sort_keys=True))
     if attempts.get("last") != key:
         attempts["last"] = key
         try:

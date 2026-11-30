@@ -242,6 +242,50 @@ class VirtualTests(unittest.TestCase):
         self.assertEqual(len(self.actions), 1)
         kms.assert_not_called()
 
+    def test_physical_dpms_preserves_both_tiles_and_running_macbook_worker(self):
+        detected = self.mock(presets, "connected_outputs", return_value={"HDMI-A-1": {"3840x1080"}})
+        self.mock(main, "target", return_value=(SEAT, "100.64.0.5"))
+        self.mock(main, "RUNTIME", new=self.directory)
+        self.mock(main.graphics, "gpu", return_value=DEVICES)
+        self.mock(main, "capture_info", return_value={"ActiveState": "active", "MainPID": "42"})
+        self.mock(main, "listeners", return_value="verified")
+        stop = self.mock(main, "stop_capture")
+        start = self.mock(main, "run")
+        tools = {"sunshine": "/immutable/bin/sunshine", "moonlightPresets": True}
+        attempts = {}
+        pair, problem = main.reconcile(None, tools, {}, "x11", attempts)
+        self.assertIsNone(problem)
+        self.assertEqual((pair[0].physical_output, pair[0].virtual_output), ("HDMI-A-1", NAME))
+        for power in (False, True, False):
+            self.rows[0]["powered"] = power
+            self.assertEqual(main.reconcile(pair, tools, {}, "x11", attempts), (pair, None))
+        start.assert_called_once()
+        stop.assert_called_once()
+        self.assertEqual(self.actions, [("output-create", NAME, "2560x1600@60")])
+        detected.return_value = {}
+        only_mac, problem = main.reconcile(pair, tools, {}, "x11", attempts)
+        self.assertIsNone(problem)
+        self.assertEqual((only_mac[0].physical_output, only_mac[0].virtual_output), ("", NAME))
+        self.assertEqual(start.call_count, 2)
+
+    def test_prepare_with_sleeping_hdmi_and_dpms_transition_during_creation(self):
+        self.mock(presets, "connected_outputs", return_value={"HDMI-A-1": {"3840x1080"}})
+        for switch_during_creation in (False, True):
+            with self.subTest(switch_during_creation=switch_during_creation):
+                self.rows[0]["powered"] = False
+                def respond(owner, command, *args):
+                    result = self.respond(owner, command, *args)
+                    if switch_during_creation and command == "output-create":
+                        self.rows[0]["powered"] = True
+                    return result
+                self.ipc.side_effect = respond
+                selected = presets.select(SEAT, {})
+                self.assertEqual((selected.physical_output, selected.virtual_output), ("HDMI-A-1", NAME))
+                self.assertEqual(self.rows[0]["powered"], switch_during_creation)
+                self.assertEqual(self.actions, [("output-create", NAME, "2560x1600@60")])
+                virtual.attached()
+                self.actions.clear()
+
     def test_presets_do_not_create_on_unsupported_ambiguous_or_ineligible_desktop(self):
         detected = self.mock(presets, "connected_outputs", return_value={"HDMI-A-1": {"3840x1080"}})
         self.identity.side_effect = virtual.UnsupportedDesktop
