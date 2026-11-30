@@ -216,7 +216,8 @@ class SetupTests(unittest.TestCase):
             {"rank": rank, "gpu": self.facts[self.endpoint(target)]["gpu_digest"],
              "verified_elements": 64, "bytes": 256, "iterations": 2, "transport": "NET/IB",
              "roce_tx_rx_bytes": {row["roce"]: [1024, 1024] for row in paths},
-             "nccl_version": 22900, "seconds": 0.1, "roce_version": 1, "gid_index": rank,
+             "nccl_version": 22900, "seconds": 0.1, "roce_version": 1,
+             "gid_index": 0 if self.endpoint(target) == FIRST else 1,
              "gid_fingerprint": self.gids[self.endpoint(target)]}
             for rank, (target, paths) in enumerate(zip(targets, endpoints))
         ]
@@ -224,8 +225,9 @@ class SetupTests(unittest.TestCase):
             on_success(ranks)
         return 0
 
-    def survey_gids(self, targets, endpoints):
+    def survey_gids(self, targets, endpoints, selections):
         self.events.append(("survey", tuple(targets)))
+        self.assertEqual(selections, [(1, 0 if self.endpoint(target) == FIRST else 1) for target in targets])
         return [self.gids[self.endpoint(target)] for target in targets]
 
     def state(self, endpoint):

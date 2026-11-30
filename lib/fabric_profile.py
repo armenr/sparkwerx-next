@@ -91,7 +91,7 @@ def evidence_issue(record, nodes, endpoints, port):
     ranks = record.get("ranks")
     if not valid_gid_evidence(ranks, endpoints):
         return "The saved receipt lacks compatible RoCE transport evidence."
-    recorded = {rank["gpu"]: rank["gid_fingerprint"] for rank in ranks}
+    recorded = {rank["gpu"]: rank for rank in ranks}
     if set(recorded) != {node["gpu_digest"] for node in nodes}:
         return "The saved RoCE evidence is for a different pair of GPUs."
 
@@ -99,11 +99,13 @@ def evidence_issue(record, nodes, endpoints, port):
     # Match by physical GPU so the operator can reverse the two SSH destinations.
     from .qualify import survey_gid_fingerprints
     peers = [node["peer"] for node in nodes]
-    observed = survey_gid_fingerprints(peers, endpoints)
+    ordered_ranks = [recorded[node["gpu_digest"]] for node in nodes]
+    selections = [(rank["roce_version"], rank["gid_index"]) for rank in ordered_ranks]
+    observed = survey_gid_fingerprints(peers, endpoints, selections)
     if observed is None or len(observed) != len(nodes):
         return "The live RoCE GID tables could not be verified. Repeat the read-only plan to check again."
-    changed = [i for i, (node, digest) in enumerate(zip(nodes, observed), 1)
-               if recorded[node["gpu_digest"]] != digest]
+    changed = [i for i, (rank, digest) in enumerate(zip(ordered_ranks, observed), 1)
+               if rank["gid_fingerprint"] != digest]
     if changed:
         if len(changed) == 2:
             where = "both destinations"

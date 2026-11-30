@@ -43,7 +43,7 @@ class ExistingFabricTests(unittest.TestCase):
         self.nodes = nodes()
         self.rows = [node["interfaces"] for node in self.nodes]
         self.gids = {peer: str(index) * 64 for index, peer in enumerate(PEERS)}
-        self.survey = Mock(side_effect=lambda peers, _paths: [self.gids[peer] for peer in peers])
+        self.survey = Mock(side_effect=lambda peers, _paths, _selections: [self.gids[peer] for peer in peers])
         self.results = [
             {"rank": index, "gpu": n["gpu_digest"], "verified_elements": 10, "bytes": 40, "iterations": 2,
              "transport": "NET/IB", "roce_tx_rx_bytes": {"roce0": [64, 64], "roce1": [64, 64]},
