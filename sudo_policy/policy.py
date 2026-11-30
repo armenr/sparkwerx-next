@@ -164,6 +164,9 @@ def plan(ownership, enabled):
             return result("changes", ownership, "Remove only the verified SparkWerx sudo rule.")
         if ownership == "unverified":
             return result("changes", ownership, "Administrator preview is needed to identify the protected drop-in.")
+        account = ordinary_account()
+        if account and authority(listing(account))[1]:
+            return result("no-change", "external", "SparkWerx has no rule to remove. An external full passwordless grant remains active.")
         return result("no-change", ownership, "SparkWerx has no rule to remove. Other sudo policy stays under its owner.")
     account = ordinary_account()
     if account is None:
@@ -174,14 +177,15 @@ def plan(ownership, enabled):
     own_path = str(DIRECTORY / NAME)
     # Noble's sudo identifies the source file for each evaluated entry. An owned
     # rule can never supply its own proof that this was already an administrator.
-    baseline = [entry for entry in entries if entry[0] != own_path] if ownership == "owned" else entries
+    baseline = ([entry for entry in entries if entry[0] != own_path]
+                if ownership in ("owned", "unverified") else entries)
     admin, _ = authority(baseline)
     _, effective = authority(entries)
     if root:
         require(entries and all(entry[0].startswith("/") for entry in entries),
                 "Cannot establish the existing administrator policy from sudo's evaluated source entries.")
         require(admin, "The account lacks an independently verified unrestricted sudo administrator role.")
-    if effective:
+    if effective and admin:
         observed = "external" if ownership == "absent" else ownership
         return result("no-change", observed, "The full passwordless sudo policy is already effective.")
     if ownership in ("owned", "external"):
@@ -197,28 +201,41 @@ def move_new(directory, source, destination):
     rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
     if rename(directory, os.fsencode(source), directory, os.fsencode(destination), 1) != 0:
         raise OSError(ctypes.get_errno(), "Could not move the sudo drop-in without replacing another file.")
-    os.fsync(directory)
+
+
+def discard_temp(directory, name, identity):
+    info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    require((info.st_dev, info.st_ino) == identity, "The staged sudo file changed. Inspect its ownership.")
+    os.unlink(name, dir_fd=directory)
 
 
 def stage(directory, name):
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
-    with os.fdopen(fd, "wb") as data:
-        data.write(RULE)
-        data.flush()
-        os.fchown(data.fileno(), 0, 0)
-        os.fchmod(data.fileno(), 0o440)
-        os.fsync(data.fileno())
-        info = os.fstat(data.fileno())
-    validate(DIRECTORY / name)
-    return info.st_dev, info.st_ino
+    info = os.fstat(fd)
+    identity = info.st_dev, info.st_ino
+    try:
+        with os.fdopen(fd, "wb") as data:
+            data.write(RULE)
+            data.flush()
+            os.fchown(data.fileno(), 0, 0)
+            os.fchmod(data.fileno(), 0o440)
+            os.fsync(data.fileno())
+        validate(DIRECTORY / name)
+    except BaseException:
+        discard_temp(directory, name, identity)
+        raise
+    return identity
 
 
 def withdraw(directory, destination, identity):
     require(inspect_file(directory) == ("owned", identity), "The owned sudo rule changed. Retry after inspection.")
     move_new(directory, NAME, destination)
-    if inspect_file(directory, destination) != ("owned", identity):
+    try:
+        require(inspect_file(directory, destination) == ("owned", identity), "The sudo rule changed during removal.")
+    except BaseException:
+        # Restore even an unreadable replacement, without clobbering a newer rule.
         move_new(directory, destination, NAME)
-        raise ValueError("The sudo rule changed during removal.")
+        raise
 
 
 def mutate(directory, enabled):
@@ -231,17 +248,16 @@ def mutate(directory, enabled):
     # available until the published full policy has passed verification.
     hidden = ".sparkwerx-" + secrets.token_hex(12)
     if enabled:
+        identity = stage(directory, hidden)
         try:
-            identity = stage(directory, hidden)
             move_new(directory, hidden, NAME)
-        finally:
-            try:
-                os.unlink(hidden, dir_fd=directory)
-            except FileNotFoundError:
-                pass
+        except OSError:
+            discard_temp(directory, hidden, identity)
+            raise
     else:
         withdraw(directory, hidden, identity)
     try:
+        os.fsync(directory)
         after, published = inspect_file(directory)
         require((after == "owned" and published == identity) if enabled else after == "absent",
                 "The sudo rule changed during validation.")
@@ -254,15 +270,15 @@ def mutate(directory, enabled):
     except BaseException:
         if enabled:
             withdraw(directory, hidden, identity)
+            discard_temp(directory, hidden, identity)
         else:
+            require(inspect_file(directory, hidden) == ("owned", identity), "The sudo rollback file changed.")
             move_new(directory, hidden, NAME)
+        os.fsync(directory)
         validate()
-        if enabled:
-            os.unlink(hidden, dir_fd=directory)
-            os.fsync(directory)
         raise
     if not enabled:
-        os.unlink(hidden, dir_fd=directory)
+        discard_temp(directory, hidden, identity)
         os.fsync(directory)
     return verified
 
