@@ -34,6 +34,7 @@ class Fixture(greeter.Host):
         self.console_busy = False
         self.registration_ready = True
         self.graphics_ready = True
+        self.frontend = True
         self.login_during_preparation = False
         self.gdm_xorg = False
         for item in (greeter.GCREL.parent, greeter.SELECTOR.parent, greeter.PAM[0].parent,
@@ -101,6 +102,12 @@ class Fixture(greeter.Host):
     def gdm_requires_xorg(self):
         return self.gdm_xorg
 
+    def require_greeter_kms(self):
+        pass
+
+    def frontend_ready(self, record):
+        return self.frontend
+
     def prove_graphics(self, uid, identifier, kind, start_ticks):
         greeter.require(self.graphics_ready and start_ticks == 100, "no live compositor for the verified login")
         return "gnome-shell"
@@ -123,18 +130,22 @@ class Fixture(greeter.Host):
             fragment = str(self.path(greeter.UNIT_PATH))
         elif name.endswith(".timer") and name in self.timers:
             return {"LoadState": "loaded", "ActiveState": "active", "SubState": "waiting"}
+        elif name.endswith(".service") and name in self.timers:
+            return {"LoadState": "loaded", "ActiveState": "active"}
         else:
             return {"LoadState": "not-found", "ActiveState": "inactive"}
         return {"Id": name, "LoadState": "loaded", "FragmentPath": fragment,
                 "ActiveState": "active" if name in self.running else "inactive"}
 
     def command(self, program, *args, check=True):
+        if program == "/usr/bin/loginctl" and args == ("list-sessions", "--no-legend", "--no-pager"):
+            return "c5 1000 operator" if self.active_login else ""
         if program == "/lib/ld-linux-aarch64.so.1":
             return "libpam.so.0 => /lib/aarch64-linux-gnu/libpam.so.0"
         if program == "/usr/bin/systemd-run":
             unit = next(value.split("=", 1)[1] for value in args if value.startswith("--unit="))
             self.events.append("arm")
-            self.timers.add(unit + ".timer")
+            self.timers.add(unit if unit.endswith(".service") else unit + ".timer")
             return ""
         self.events.append(args)
         if args == ("get-default",):
@@ -322,6 +333,169 @@ class GreeterTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("simulated greetd failure", error)
         self.assert_restored()
+
+    def test_daemon_without_frontend_never_announces_active(self):
+        self.host.frontend = False
+        with patch.object(greeter, "FRONTEND_TIMEOUT", 0, create=True):
+            code, output, error = self.main("apply", "--bundle", BUNDLE, "--console-ready")
+        self.assertEqual(code, 1, output)
+        self.assertNotIn("Trial active", output)
+        self.assertIn("Wayland listener", error)
+        self.assert_restored()
+
+    def test_fast_authenticated_handoff_is_preserved_without_claiming_frontend_proof(self):
+        def login_between_samples(record):
+            self.host.physical_login()
+            return False
+        with patch.object(self.host, "frontend_ready", side_effect=login_between_samples):
+            code, output, error = self.main("apply", "--bundle", BUNDLE, "--console-ready")
+        self.assertEqual(code, 0, error)
+        self.assertIn("authenticated trial session", output)
+        self.assertNotIn("Trial active", output)
+        self.assertEqual(self.host.record()["phase"], "trial")
+        self.assertEqual(self.host.link(greeter.SELECTOR), FACTORY)
+
+    def test_kms_refusal_precedes_seat_switch_including_a_changed_second_observation(self):
+        for action, checks in (("plan", [False]), ("apply", [False]), ("apply", [True, False])):
+            with self.subTest(action=action, checks=checks):
+                observations = [None if ok else greeter.GreeterError("no usable NVIDIA KMS connector") for ok in checks]
+                args = (action, "--bundle", BUNDLE) + (("--console-ready",) if action == "apply" else ())
+                with patch.object(self.host, "require_greeter_kms", side_effect=observations):
+                    code, _, error = self.main(*args)
+                self.assertEqual(code, 1)
+                self.assertIn("KMS connector", error)
+                self.assertNotIn(("start", greeter.UNIT), self.host.events)
+                self.assert_restored()
+
+    def test_watch_restores_after_terminal_exit_or_loss_of_frontend(self):
+        for daemon_alive in (False, True):
+            with self.subTest(daemon_alive=daemon_alive):
+                record = self.trial()
+                self.host.frontend = False
+                if not daemon_alive:
+                    self.host.running.remove(greeter.UNIT)
+                self.assertIn("Trial display unavailable", self.main("status")[1])
+                with patch.object(greeter.time, "monotonic", side_effect=(1, 100)):
+                    self.assertEqual(self.main("_watch", record["id"])[0], 0)
+                self.assertNotIn(("stop", greeter.watch_name(record)), self.host.events)
+                self.host.timers.remove(greeter.watch_name(record))  # the watcher returned to systemd
+                self.assert_restored()
+                self.host.frontend = True
+
+    def test_watch_survives_login_and_logout_then_ignores_confirmed_or_obsolete_trial(self):
+        record = self.trial()
+        self.host.physical_login()
+        self.host.frontend = False
+        # An inactive but authenticated session on this seat must survive a VT switch.
+        self.host.active_login["Active"] = "no"
+        self.assertEqual(self.host.trial_display(record), "login")
+        turns = []
+        def advance(_seconds):
+            turns.append(1)
+            if len(turns) == 1:
+                self.host.active_login.clear()  # the greeter can take time to respawn
+            elif len(turns) == 2:
+                self.host.frontend = True
+            elif len(turns) == 3:
+                self.host.physical_login()
+                self.assertEqual(self.main("confirm", "--session-id", "c5", "--desktop-visible")[0], 0)
+            else:
+                self.fail("confirmed trial still monitored")
+        with patch.object(greeter.time, "sleep", side_effect=advance):
+            self.assertEqual(self.main("_watch", record["id"])[0], 0)
+        self.assertEqual(len(turns), 3)
+        self.assertEqual(self.main("_watch", "f" * 32)[0], 0)
+        self.assertEqual(self.host.record()["phase"], "confirmed")
+        self.assertEqual(self.host.running, {greeter.UNIT})
+
+    def test_watch_refuses_foreign_selector_and_cannot_mutate_after_reboot(self):
+        record = self.trial()
+        self.host.frontend = False
+        self.host.running.discard(greeter.UNIT)
+        selector = self.host.path(greeter.SELECTOR)
+        selector.unlink()
+        selector.symlink_to("foreign.service")
+        with patch.object(greeter.time, "monotonic", side_effect=(1, 100)):
+            self.assertEqual(self.main("_watch", record["id"])[0], 1)
+        self.assertEqual(self.host.link(greeter.SELECTOR), "foreign.service")
+        self.assertNotIn(("start", "gdm.service"), self.host.events)
+        self.host.boot_id = "3" * 32
+        self.assertEqual(self.main("_watch", record["id"])[0], 0)
+        self.assertEqual(self.host.record()["phase"], "trial")
+
+    def test_foreign_greetd_override_blocks_recovery_before_changing_the_record(self):
+        record = self.trial()
+        unit = self.host.unit
+        def overridden(name):
+            data = unit(name)
+            return dict(data, DropInPaths="/run/systemd/system/foreign.conf") if name == greeter.UNIT else data
+        with patch.object(self.host, "unit", side_effect=overridden):
+            code, _, error = self.main("rollback")
+        self.assertEqual(code, 1)
+        self.assertIn("overridden", error)
+        self.assertEqual(self.host.record(), record)
+        self.assertEqual(self.host.running, {greeter.UNIT})
+
+    def test_watch_rechecks_after_lock_contention_and_retries_interrupted_recovery(self):
+        record = self.trial()
+        self.host.frontend = False
+        self.host.running.clear()
+        with greeter.host_lock(self.host.path(greeter.LOCK)), \
+                patch.object(greeter.time, "monotonic", side_effect=(1, 100)), \
+                patch.object(greeter.time, "sleep", side_effect=lambda _: setattr(self.host, "boot_id", "2" * 32)):
+            self.assertEqual(self.main("_watch", record["id"])[0], 0)
+        self.assertEqual(self.host.record(), record)
+        self.host.boot_id = record["boot"]
+        systemctl = self.host.systemctl
+        def fail_gdm(*args, **kwargs):
+            if args == ("start", "gdm.service"):
+                raise greeter.GreeterError("temporary GDM start refusal")
+            return systemctl(*args, **kwargs)
+        with patch.object(self.host, "systemctl", side_effect=fail_gdm), \
+                patch.object(greeter.time, "monotonic", side_effect=(1, 100)):
+            self.assertEqual(self.main("_watch", record["id"])[0], 1)
+        self.assertEqual(self.host.record()["phase"], "rollback")
+        self.assertEqual(self.main("_watch", record["id"])[0], 0)
+        self.host.timers.remove(greeter.watch_name(record))
+        self.assert_restored()
+
+    def test_frontend_evidence_binds_client_parent_socket_uid_launch_and_age(self):
+        uid = os.geteuid()
+        directory = "/tmp/sparkwerx-greeter-fixture"
+        runtime = self.host.path(directory)
+        runtime.mkdir(parents=True, mode=0o700)
+        compositor, frontend = self.host.path("/proc/214"), self.host.path("/proc/215")
+        token = "a" * 32
+        for proc, executable, parent in ((compositor, "noctalia-greeter-compositor", 1),
+                                         (frontend, "noctalia-greeter", 214)):
+            (proc / "fd").mkdir(parents=True)
+            (proc / "exe").symlink_to(f"{BUNDLE}/bin/{executable}")
+            (proc / "stat").write_text(f"{proc.name} (fixture) S {parent} " + "0 " * 17 + "120\n")
+            (proc / "status").write_text(f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+            (proc / "environ").write_bytes(f"XDG_RUNTIME_DIR={directory}\0WAYLAND_DISPLAY=wayland-7\0"
+                                           f"SPARKWERX_GREETER_TRIAL={token}\0".encode())
+        (compositor / "fd/6").symlink_to("socket:[73]")
+        listeners = self.host.path("/proc/net/unix")
+        listeners.parent.mkdir()
+        listeners.write_text(f"header\n0: 00000002 00000000 00010000 0001 01 73 {directory}/wayland-7\n")
+        host = greeter.Host(self.host.root, uid)
+        record = {"watchFrontend": True, "id": token, "startTicks": 100}
+        lstat = Path.lstat
+        def socket_stat(path):
+            return SimpleNamespace(st_mode=stat.S_IFSOCK, st_uid=uid) if path == runtime / "wayland-7" else lstat(path)
+        with patch.object(greeter.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=uid)), patch.object(Path, "lstat", socket_stat):
+            self.assertTrue(host.frontend_ready(record))
+            self.assertFalse(host.frontend_ready(dict(record, startTicks=121)))
+            self.assertFalse(host.frontend_ready(dict(record, id="b" * 32)))
+            for file, old, new in (("stat", b"S 214 ", b"S 404 "), ("environ", b"wayland-7", b"wayland-0"),
+                                   ("status", f"{uid}\t{uid}".encode(), f"{uid}\t{uid+1}".encode())):
+                path = frontend / file
+                original = path.read_bytes()
+                path.write_bytes(original.replace(old, new))
+                self.assertFalse(host.frontend_ready(record), file)
+                path.write_bytes(original)
+            (compositor / "fd/6").unlink()
+            self.assertFalse(host.frontend_ready(record))
 
     def test_aborts_if_a_vendor_login_appears_after_the_guard_armed(self):
         self.host.login_during_preparation = True
