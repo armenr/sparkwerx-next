@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -98,15 +99,19 @@ def tools():
     return json.loads((BASE / "tools.json").read_text())
 
 
-def prepare_bridge(work, selected):
+def prepare_bridge(work, selected, *, driver_dir=Path("/usr/lib/aarch64-linux-gnu")):
     release = run("/usr/bin/nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader")
-    directory = Path("/usr/lib/aarch64-linux-gnu")
-    libraries = graphics.driver_files(directory, release)
-    cuda = (directory / "libcuda.so.1").resolve(strict=True)
-    require(cuda.parent == directory and cuda.name == "libcuda.so." + release and cuda.stat().st_uid == 0
-            and not cuda.stat().st_mode & 0o022 and "libnvidia-encode.so.1" in libraries,
-            "factory CUDA or NVENC library differs from the active NVIDIA release")
-    libraries["libcuda.so.1"] = cuda
+    libraries = graphics.driver_files(driver_dir, release)
+    require("libnvidia-encode.so.1" in libraries, "factory NVENC library differs from the active NVIDIA release")
+    # Ubuntu's NVENC library needs libnvcuvid even for encode-only sessions.
+    for stem in ("libcuda", "libnvcuvid"):
+        soname = f"{stem}.so.1"
+        target = (driver_dir / soname).resolve(strict=True)
+        info = target.stat()
+        require(target.parent == driver_dir and target.name == f"{stem}.so.{release}"
+                and stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                f"unexpected factory driver library for {soname}")
+        libraries[soname] = target
     env = graphics.bridge(work, libraries, selected["graphics"])
     for path in work.glob("*.json"):
         path.chmod(0o644)

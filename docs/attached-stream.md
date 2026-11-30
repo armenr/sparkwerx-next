@@ -21,7 +21,7 @@ On the pilot the factory GDM Xorg greeter reported 3840×1080 at 120 Hz while it
 
 The controller follows the default GDM greeter and supported logins on physical `seat0`. Its tests cover GNOME on Xorg and registered Wayland sessions for GNOME, Hyprland and the logged-in Noctalia desktop using Umbriel. If the optional Noctalia greetd login screen is active, the controller waits for a supported session. Those tests exercise seat selection and handoff. Each desktop still needs a Moonlight frame and input check on the Spark. An authorized X11 capture uses the session owner’s `DISPLAY` and `XAUTHORITY`. Wayland capture uses the selected DRM card and render node, NVIDIA GPU and UVM devices, and the `CAP_SYS_ADMIN` capability. The upstream keyboard and mouse backend opens `/dev/uinput` read/write, using separate relative and absolute pointing devices. If it cannot open the devices, it tries XTEST on an authorized X server.
 
-The controller exposes `libcuda.so.1` and `libnvidia-encode.so.1` from the running factory driver in the service’s graphics library directory. It uses the matching NVIDIA EGL/GBM libraries and pinned Nix libraries from the session bridge.
+The controller exposes `libcuda.so.1`, `libnvidia-encode.so.1` and its dependency `libnvcuvid.so.1` from the running factory driver in the service’s graphics library directory. It uses the matching NVIDIA EGL/GBM libraries and pinned Nix libraries from the session bridge.
 
 ## Configure the attached stream
 

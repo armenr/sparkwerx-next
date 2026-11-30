@@ -24,6 +24,55 @@ class StreamingTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
+    def test_encoder_bridge_uses_only_the_active_factory_cuda_and_nvcuvid(self):
+        release = "580.178.04"
+        driver = self.root / "driver"
+        driver.mkdir()
+        stems = ("libcuda", "libnvcuvid")
+        for stem in stems:
+            target = driver / f"{stem}.so.{release}"
+            target.touch(mode=0o644)
+            (driver / f"{stem}.so.1").symlink_to(target.name)
+        (driver / "libunrelated.so.1").touch()
+        nvcuvid = driver / f"libnvcuvid.so.{release}"
+        original_stat = Path.stat
+        owner = 0
+
+        def fixture_stat(path, *args, **kwargs):
+            fields = list(original_stat(path, *args, **kwargs))
+            fields[stat.ST_UID] = owner if path == nvcuvid else 0
+            return os.stat_result(fields)
+
+        work = self.root / "bridge"
+        work.mkdir()
+        encoder = {"libnvidia-encode.so.1": driver / f"libnvidia-encode.so.{release}"}
+        with patch.object(main, "run", return_value=release), patch.object(Path, "stat", fixture_stat), \
+                patch.object(main.graphics, "driver_files", side_effect=lambda *_: encoder.copy()), \
+                patch.object(main.graphics, "bridge") as bridge:
+            main.prepare_bridge(work, {"graphics": {}}, driver_dir=driver)
+            expected = {**encoder, **{f"{stem}.so.1": driver / f"{stem}.so.{release}" for stem in stems}}
+            bridge.assert_called_once_with(work, expected, {})
+            bridge.reset_mock()
+            owner = 1000
+            with self.assertRaisesRegex(ValueError, "libnvcuvid.so.1"):
+                main.prepare_bridge(work, {"graphics": {}}, driver_dir=driver)
+            owner = 0
+            nvcuvid.chmod(0o666)
+            with self.assertRaisesRegex(ValueError, "libnvcuvid.so.1"):
+                main.prepare_bridge(work, {"graphics": {}}, driver_dir=driver)
+            nvcuvid.chmod(0o644)
+            soname = driver / "libnvcuvid.so.1"
+            for wrong in (driver / "libnvcuvid.so.570.1", self.root / nvcuvid.name):
+                wrong.touch()
+                soname.unlink()
+                soname.symlink_to(wrong)
+                with self.assertRaisesRegex(ValueError, "libnvcuvid.so.1"):
+                    main.prepare_bridge(work, {"graphics": {}}, driver_dir=driver)
+            soname.unlink()
+            with self.assertRaises(FileNotFoundError):
+                main.prepare_bridge(work, {"graphics": {}}, driver_dir=driver)
+            bridge.assert_not_called()
+
     def login(self, root, kind="wayland", desktop="Hyprland", compositor=None, **overrides):
         current = {"Id": "3", "Seat": "seat0", "Active": "yes", "Remote": "no", "Type": kind,
                    "Scope": "session-3.scope", "VTNr": "2", "Class": "user", "Service": "gdm-password",
