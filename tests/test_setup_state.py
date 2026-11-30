@@ -13,7 +13,7 @@ import uuid
 
 from lib import setup_state as state
 from lib import transport
-from lib.fabric_profile import evidence_path
+from lib.fabric_profile import evidence_path, member_evidence_path
 from lib.inspect_spark import private_digest
 
 
@@ -167,7 +167,7 @@ class SetupStateTests(unittest.TestCase):
                     self.accept(OTHER)
                 accepted = self.accept()
                 proof, receipt = evidence()
-                path = evidence_path([{"gpu_digest": GPU}, {"gpu_digest": PARTNER}], 0)
+                path = member_evidence_path([{"gpu_digest": GPU}, {"gpu_digest": PARTNER}], 0)
                 self.assertEqual(json.loads(path.read_bytes()), receipt)
                 self.assertEqual(accepted["proof"], proof)
                 self.assertEqual((accepted["boot"], accepted["environment"]), (GPU, OTHER))
@@ -192,6 +192,16 @@ class SetupStateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "proof changed"):
             self.accept(winner["partner"], "late", expected_proof=winner["proof"])
         self.assertEqual(state.read()["proof"], second["proof"])
+
+    def test_accept_retry_replaces_python_equal_receipt_with_wrong_digest(self):
+        self.prepare()
+        self.accept(marker=1)
+        proof, receipt = evidence(marker=1)
+        path = member_evidence_path([{"gpu_digest": GPU}, {"gpu_digest": PARTNER}], 0)
+        path.write_text(json.dumps(dict(receipt, marker=True)))
+        self.assertIsNone(state._accepted_receipt(GPU, CLUSTER, PARTNER, 0))
+        self.assertEqual(self.accept(marker=1, expected_proof=proof)["proof"], proof)
+        self.assertEqual(state.receipt_digest(json.loads(path.read_bytes())), proof)
 
     def test_streamed_worker_checks_actual_gpu_and_never_enrolls(self):
         device = str(uuid.UUID(int=42))
@@ -218,10 +228,15 @@ class SetupStateTests(unittest.TestCase):
             self.assertEqual(final, state.request(transport.LOCAL, "read", gpu=gpu))
             params = dict(gpu=gpu, cluster=CLUSTER, partner=PARTNER, port=0)
             self.assertEqual(state.request(transport.LOCAL, "receipt", **params), receipt)
-            path = evidence_path([{"gpu_digest": gpu}, {"gpu_digest": PARTNER}], 0)
-            path.write_text(json.dumps(dict(receipt, marker="operator qualification")))
+            nodes = [{"gpu_digest": gpu}, {"gpu_digest": PARTNER}]
+            operator = evidence_path(nodes, 0)
+            operator.parent.mkdir()
+            operator.write_text(json.dumps(dict(receipt, marker="operator qualification")))
+            self.assertEqual(state.request(transport.LOCAL, "receipt", **params), receipt)
+            path = member_evidence_path(nodes, 0)
+            path.write_text(json.dumps(dict(receipt, marker="unaccepted member receipt")))
             self.assertIsNone(state.request(transport.LOCAL, "receipt", **params))
-            self.assertEqual(json.loads(path.read_bytes())["marker"], "operator qualification")
+            self.assertEqual(json.loads(operator.read_bytes())["marker"], "operator qualification")
             self.assertIsNone(state.request(transport.LOCAL, "receipt", **dict(params, partner=OTHER)))
 
     def test_begin_apply_keeps_member_and_proof_but_clears_local_verification(self):

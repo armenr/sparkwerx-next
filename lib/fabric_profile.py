@@ -15,10 +15,20 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def evidence_path(nodes, port):
+def _pair_receipt_path(nodes, port, namespace):
     directory = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     pair = sorted(node["gpu_digest"] for node in nodes)
-    return directory / "sparkwerx" / "fabric" / (_digest([pair, port]) + ".json")
+    return directory / "sparkwerx" / namespace / (_digest([pair, port]) + ".json")
+
+
+def member_evidence_path(nodes, port):
+    # Existing roles pin the digest of the receipt at this original location.
+    return _pair_receipt_path(nodes, port, "fabric")
+
+
+def evidence_path(nodes, port):
+    """The controller's most recent qualification of this pair and socket."""
+    return _pair_receipt_path(nodes, port, "operator-fabric")
 
 
 def fingerprint(nodes, endpoints, port):
@@ -40,7 +50,13 @@ def fingerprint(nodes, endpoints, port):
 
 
 def read_operator_evidence(nodes, port):
-    return json.loads(evidence_path(nodes, port).read_text())
+    """Read historical shared receipts only until this operator records its own run."""
+    path = evidence_path(nodes, port)
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        path = member_evidence_path(nodes, port)
+    return json.loads(path.read_bytes())
 
 
 def plan_evidence_issue(nodes, endpoints, port, member_receipt=None):
@@ -52,7 +68,7 @@ def plan_evidence_issue(nodes, endpoints, port, member_receipt=None):
     try:
         record = read_operator_evidence(nodes, port)
     except FileNotFoundError:
-        return "No operator qualification receipt is saved for this pair and port."
+        return "No readable operator qualification receipt is available for this pair and port."
     except (OSError, ValueError):
         return "The operator qualification receipt could not be read."
     return evidence_issue(record, nodes, endpoints, port)
