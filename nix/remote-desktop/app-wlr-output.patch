@@ -118,10 +118,18 @@ index 8e33cad..b6d0624 100644
  
      pt::ptree tree;
 diff --git a/src/platform/linux/misc.cpp b/src/platform/linux/misc.cpp
-index ca32309..69526aa 100644
+index ca32309..394feff 100644
 --- a/src/platform/linux/misc.cpp
 +++ b/src/platform/linux/misc.cpp
-@@ -1290,6 +1290,14 @@ namespace platf {
+@@ -63,6 +63,7 @@
+ #include "src/entry_handler.h"
+ #include "src/logging.h"
+ #include "src/platform/common.h"
++#include "src/video.h"
+ #include "vaapi.h"
+ 
+ #ifdef __GNUC__
+@@ -1290,6 +1291,14 @@ namespace platf {
    }
  
    std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
@@ -137,10 +145,20 @@ index ca32309..69526aa 100644
      // drop DRM worker privileges once neither backend requires it.
  
 diff --git a/src/platform/linux/wlgrab.cpp b/src/platform/linux/wlgrab.cpp
-index 5b63b28..6ba985a 100644
+index 5b63b28..31307e4 100644
 --- a/src/platform/linux/wlgrab.cpp
 +++ b/src/platform/linux/wlgrab.cpp
-@@ -105,8 +105,8 @@ namespace wl {
+@@ -17,9 +17,6 @@
+ using namespace std::literals;
+ 
+ namespace wl {
+-  static int env_width;
+-  static int env_height;
+-
+   bool use_vram_capture(platf::mem_type_e hwdevice_type) {
+     if (hwdevice_type == platf::mem_type_e::vaapi) {
+       return true;
+@@ -105,8 +102,8 @@ namespace wl {
        // Resolve the configured connector on this fresh registry before any capture.
        const std::string_view configured {::config::video.output_name};
        constexpr auto strict_prefix = "strict:"sv;
@@ -151,11 +169,59 @@ index 5b63b28..6ba985a 100644
          monitor = nullptr;
          for (const auto &candidate : interface.monitors) {
            if (!target.empty() && candidate->name == target) {
+@@ -149,8 +146,8 @@ namespace wl {
+       width = monitor->viewport.width;
+       height = monitor->viewport.height;
+ 
+-      this->env_width = ::wl::env_width;
+-      this->env_height = ::wl::env_height;
++      this->env_width = 0;
++      this->env_height = 0;
+ 
+       this->logical_width = monitor->viewport.logical_width;
+       this->logical_height = monitor->viewport.logical_height;
+@@ -159,6 +156,8 @@ namespace wl {
+       int desktop_logical_height = 0;
+       for (auto &monitor_entry : interface.monitors) {
+         auto output_monitor = monitor_entry.get();
++        this->env_width = std::max(this->env_width, output_monitor->viewport.offset_x + output_monitor->viewport.width);
++        this->env_height = std::max(this->env_height, output_monitor->viewport.offset_y + output_monitor->viewport.height);
+         desktop_logical_width = std::max(desktop_logical_width, output_monitor->viewport.offset_x + output_monitor->viewport.logical_width);
+         desktop_logical_height = std::max(desktop_logical_height, output_monitor->viewport.offset_y + output_monitor->viewport.logical_height);
+       }
+@@ -575,9 +574,6 @@ namespace platf {
+       return {};
+     }
+ 
+-    wl::env_width = 0;
+-    wl::env_height = 0;
+-
+     for (auto &monitor : interface.monitors) {
+       monitor->listen(interface.output_manager);
+     }
+@@ -589,9 +585,6 @@ namespace platf {
+     for (int x = 0; x < interface.monitors.size(); ++x) {
+       auto monitor = interface.monitors[x].get();
+ 
+-      wl::env_width = std::max(wl::env_width, monitor->viewport.offset_x + monitor->viewport.width);
+-      wl::env_height = std::max(wl::env_height, monitor->viewport.offset_y + monitor->viewport.height);
+-
+       BOOST_LOG(info) << "[wlgrab] Monitor " << x << " is "sv << monitor->name << ": "sv << monitor->description;
+ 
+       display_names.emplace_back(monitor->name.empty() ? std::to_string(x) : monitor->name);
 diff --git a/src/process.cpp b/src/process.cpp
-index 8a35cca..31971d7 100644
+index 8a35cca..753505e 100644
 --- a/src/process.cpp
 +++ b/src/process.cpp
-@@ -44,6 +44,7 @@ namespace proc {
+@@ -29,6 +29,7 @@
+ #include "logging.h"
+ #include "platform/common.h"
+ #include "process.h"
++#include "rtsp.h"
+ #include "system_tray.h"
+ #include "utility.h"
+ 
+@@ -44,6 +45,7 @@ namespace proc {
    using namespace std::literals;
    namespace pt = boost::property_tree;
  
@@ -163,7 +229,7 @@ index 8a35cca..31971d7 100644
    proc_t proc;  ///< Global process registry used to track and terminate child processes.
  
    /**
-@@ -320,6 +321,7 @@ namespace proc {
+@@ -320,6 +322,7 @@ namespace proc {
    }
  
    void proc_t::terminate() {
@@ -171,7 +237,7 @@ index 8a35cca..31971d7 100644
      input::terminate_gamepads();
      std::error_code ec;
      placebo = false;
-@@ -762,6 +764,14 @@ namespace proc {
+@@ -762,6 +765,14 @@ namespace proc {
            ctx.image_path = parse_env_val(this_env, *image_path);
          }
  
@@ -186,10 +252,11 @@ index 8a35cca..31971d7 100644
          ctx.elevated = elevated.value_or(false);
          ctx.auto_detach = auto_detach.value_or(true);
          ctx.wait_all = wait_all.value_or(true);
-@@ -802,6 +812,7 @@ namespace proc {
+@@ -802,6 +813,8 @@ namespace proc {
      auto proc_opt = proc::parse(file_name);
  
      if (proc_opt) {
++      std::lock_guard admission(rtsp_stream::app_session_mutex);
 +      ++app_generation;
        proc = std::move(*proc_opt);
      }
@@ -222,7 +289,7 @@ index 75a9de0..add03ee 100644
    extern proc_t proc;
  }  // namespace proc
 diff --git a/src/rtsp.cpp b/src/rtsp.cpp
-index c7135dd..df948c9 100644
+index c7135dd..c1cc7c4 100644
 --- a/src/rtsp.cpp
 +++ b/src/rtsp.cpp
 @@ -27,6 +27,7 @@ extern "C" {
@@ -300,7 +367,7 @@ index c7135dd..df948c9 100644
 +    std::lock_guard admission(app_session_mutex);
 +    if (session.app_generation) {
 +      const auto pending = server->launch_event.view(0s);
-+      if (!pending || pending->id != session.id || proc::app_generation != session.app_generation) {
++      if (!pending || pending->id != session.id || proc::proc.running() != session.appid || proc::app_generation != session.app_generation) {
 +        respond(sock, session, &option, 454, "Session Not Found", req->sequenceNumber, {});
 +        return;
 +      }
