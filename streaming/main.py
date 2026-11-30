@@ -149,6 +149,11 @@ def capture_args(seat, devices, selected, driver_env):
     if seat.kind == "x11":
         env.update(DISPLAY=seat.display, XAUTHORITY=seat.authority)
         props.extend(["BindReadOnlyPaths=" + seat.authority, "BindReadOnlyPaths=/tmp/.X11-unix"])
+    else:
+        require(re.fullmatch(rf"/run/user/{seat.uid}/wayland-[0-9]+", seat.wayland_socket) and seat.wayland_inode > 0,
+                "the active Wayland compositor socket was not verified")
+        env["WAYLAND_DISPLAY"] = seat.wayland_socket
+        props.append("BindReadOnlyPaths=" + seat.wayland_socket)
     pulse = f"/run/user/{seat.uid}/pulse"
     if Path(pulse, "native").is_socket():
         props.append("BindReadOnlyPaths=" + pulse)

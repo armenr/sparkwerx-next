@@ -1,9 +1,11 @@
 """Attached-seat controller contracts without opening a display or an input device."""
 
 from contextlib import ExitStack
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -12,7 +14,7 @@ from streaming import main, seat, storage
 
 
 GDM = seat.Seat("c1", 120, "gdm", "x11", ":0", "/run/user/120/gdm/Xauthority")
-USER = seat.Seat("3", 1001, "ordinary", "wayland")
+USER = seat.Seat("3", 1001, "ordinary", "wayland", wayland_socket="/run/user/1001/wayland-1", wayland_inode=23)
 ADDRESS = "100.100.10.2"
 DEVICES = {"card": Path("/dev/dri/card1"), "renderD": Path("/dev/dri/renderD128")}
 TOOLS = {"sunshine": "/nix/store/fixture/bin/sunshine"}
@@ -31,7 +33,8 @@ class StreamingTests(unittest.TestCase):
         env = {"DISPLAY": current["Display"], "XAUTHORITY": ""}
         with patch.object(seat, "run", side_effect=["3", "\n".join(f"{k}={v}" for k, v in current.items())]), \
                 patch.object(seat.pwd, "getpwuid", return_value=account), \
-                patch.object(seat, "compositor_environment", return_value=(compositor, env)):
+                patch.object(seat, "compositor_environment", return_value=(compositor, env)), \
+                patch.object(seat, "wayland_endpoint", return_value=(USER.wayland_socket, USER.wayland_inode)):
             return seat.active_seat(root)
 
     def test_wayland_selects_registered_desktops_or_current_compositor(self):
@@ -97,7 +100,7 @@ class StreamingTests(unittest.TestCase):
             previous = None
             gn = seat.Seat("2", USER.uid, USER.account, "x11", ":1", "/run/user/1001/gdm/Xauthority")
             hyprland = self.login(self.root, desktop="sparkwerx-hyprland")
-            umbriel = seat.Seat("4", USER.uid, USER.account, "wayland")
+            umbriel = replace(USER, session="4", wayland_inode=24)
             sessions = (GDM, gn, hyprland, umbriel, GDM)
             for active in sessions:
                 observation.side_effect = [(active, ADDRESS)] * 2
@@ -110,6 +113,11 @@ class StreamingTests(unittest.TestCase):
                 self.assertEqual([arg for arg in command if arg.startswith("--property=IPAddressAllow=")],
                                  ["--property=IPAddressAllow=127.0.0.1/32", "--property=IPAddressAllow=100.64.0.0/10"])
                 self.assertEqual(any(arg.startswith("--setenv=XAUTHORITY=") for arg in command), active.kind == "x11")
+                if active.kind == "wayland":
+                    self.assertIn("--setenv=WAYLAND_DISPLAY=" + active.wayland_socket, command)
+                    self.assertIn("--property=BindReadOnlyPaths=" + active.wayland_socket, command)
+                else:
+                    self.assertFalse(any(arg.startswith("--setenv=WAYLAND_DISPLAY=") for arg in command))
                 config = (self.root / "sunshine.conf").read_text()
                 self.assertIn("capture = " + ("kms" if active.kind == "wayland" else "x11"), config)
                 self.assertIn("bind_address = " + ADDRESS, config)
@@ -121,6 +129,51 @@ class StreamingTests(unittest.TestCase):
             self.assertEqual(events[-1], ("stop",))
             observation.side_effect = ValueError("seat detached")
             self.assertEqual(main.reconcile(previous, TOOLS, {}, "x11"), (None, "seat detached"))
+
+    def test_gdm_listener_is_proved_by_compositor_pid_without_exported_display(self):
+        uid = os.getuid()
+        directory = self.root / f"run/user/{uid}"
+        directory.mkdir(mode=0o700, parents=True)
+        proc = self.root / "proc/41"
+        proc.mkdir(parents=True)
+        (proc / "exe").symlink_to("/usr/bin/gnome-shell")
+        (proc / "status").write_text(f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+        (proc / "environ").write_bytes(b"")
+        (proc / "cgroup").write_text(f"0::/user.slice/user-{uid}.slice/session-c1.scope\n")
+        foreign = f"/run/user/{uid + 1}/wayland-0"
+        path = f"/run/user/{uid}/wayland-0"
+        (directory / "wayland-0").touch()
+        real_lstat = Path.lstat
+        def socket_metadata(entry):
+            info = real_lstat(entry)
+            if entry.parent == directory and stat.S_ISREG(info.st_mode):
+                return Mock(st_mode=stat.S_IFSOCK | 0o775, st_uid=uid, st_ino=info.st_ino)
+            return info
+        self.enterContext(patch.object(Path, "lstat", socket_metadata))
+        def row(name, pid):
+            return f'u_str LISTEN 0 4096 {name} 755 * 0 users:(("gnome-shell",pid={pid},fd=42))'
+        family, facts = seat.compositor_environment("c1", uid, self.root)
+        self.assertEqual((family, facts["compositor_pid"]), ("gnome", "41"))
+        with patch.object(seat, "run") as listing:
+            listing.return_value = "\n".join((row(path, "412"), row(foreign, "41"), row(path, "41")))
+            self.assertEqual(seat.wayland_endpoint(uid, "41", self.root),
+                             (path, (directory / "wayland-0").lstat().st_ino))
+            listing.return_value = row(path, "412")
+            with self.assertRaisesRegex(ValueError, "one Wayland listener"):
+                seat.wayland_endpoint(uid, "41", self.root)
+            (directory / "wayland-1").symlink_to(directory / "wayland-0")
+            listing.return_value = row(f"/run/user/{uid}/wayland-1", "41")
+            with self.assertRaisesRegex(ValueError, "one Wayland listener"):
+                seat.wayland_endpoint(uid, "41", self.root)
+            (directory / "wayland-1").unlink()
+            (directory / "wayland-1").touch()
+            listing.return_value = "\n".join(row(f"/run/user/{uid}/wayland-{n}", "41") for n in (0, 1))
+            with self.assertRaisesRegex(ValueError, "one Wayland listener"):
+                seat.wayland_endpoint(uid, "41", self.root)
+
+    def test_apps_include_required_environment_and_only_the_attached_desktop(self):
+        self.assertEqual(json.loads((main.BASE / "streaming/apps.json").read_text()),
+                         {"env": {}, "apps": [{"name": "Desktop"}]})
 
     def test_stopped_worker_does_not_restart_on_same_seat(self):
         previous = (GDM, ADDRESS)

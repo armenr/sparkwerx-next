@@ -29,6 +29,8 @@ class Seat:
     kind: str
     display: str = ""
     authority: str = ""
+    wayland_socket: str = ""
+    wayland_inode: int = 0
 
 
 def tailscale_address():
@@ -65,12 +67,43 @@ def compositor_environment(identifier, uid, root=Path("/")):
                 continue
             groups = [row.split(":", 2)[-1] for row in (proc / "cgroup").read_text().splitlines()]
             env = dict(item.split(b"=", 1) for item in (proc / "environ").read_bytes().split(b"\0") if b"=" in item)
-            if (any(g == direct or g.startswith(direct + "/") for g in groups)
-                    or (any(g.startswith(user) for g in groups) and env.get(b"XDG_SESSION_ID") == identifier.encode())):
-                return family, {key: os.fsdecode(env.get(key.encode(), b"")) for key in ("DISPLAY", "XAUTHORITY")}
+            member = any(g == direct or g.startswith(direct + "/") for g in groups)
+            if not member and any(g.startswith(user) for g in groups):
+                session = env.get(b"XDG_SESSION_ID")
+                member = session == identifier.encode()
+                if not session and family == "gnome" and any(g.startswith(user + "session.slice/") for g in groups):
+                    # GNOME can run under the user's systemd manager without a session ID.
+                    sessions = run("/usr/bin/loginctl", "show-user", str(uid), "-p", "Sessions", "--value").split()
+                    member = sessions == [identifier]
+            if member:
+                keys = ("DISPLAY", "XAUTHORITY")
+                observed = {key: os.fsdecode(env.get(key.encode(), b"")) for key in keys}
+                return family, dict(observed, compositor_pid=proc.name)
         except (FileNotFoundError, PermissionError, ProcessLookupError):
             continue
     return None, {}
+
+
+def wayland_endpoint(uid, pid, root=Path("/")):
+    """Match one account-owned display socket to the selected compositor's kernel listener."""
+    require(pid and pid.isdecimal(), "waiting for a compositor in the active Wayland session")
+    runtime = f"/run/user/{uid}"
+    directory = root / runtime.lstrip("/")
+    info = directory.lstat()
+    require(directory.resolve() == directory and stat.S_ISDIR(info.st_mode) and info.st_uid == uid
+            and not info.st_mode & 0o077, "unexpected Wayland runtime directory ownership or permissions")
+    endpoints = set()
+    for row in run("/usr/bin/ss", "-xlpnH").splitlines():
+        fields = row.split(maxsplit=8)
+        if len(fields) != 9 or fields[:2] != ["u_str", "LISTEN"] or not re.search(rf"\bpid={pid},", fields[8]):
+            continue
+        name = fields[4]
+        if re.fullmatch(rf"{runtime}/wayland-[0-9]+", name):
+            info = (root / name.lstrip("/")).lstat()
+            if stat.S_ISSOCK(info.st_mode) and info.st_uid == uid:
+                endpoints.add((name, info.st_ino))
+    require(len(endpoints) == 1, "expected one Wayland listener owned by the active session's compositor")
+    return endpoints.pop()
 
 
 def active_seat(root=Path("/")):
@@ -100,7 +133,8 @@ def active_seat(root=Path("/")):
     if session["Type"] == "wayland":
         require(greeter or known_gnome or desktop in ("hyprland", "umbriel", "sparkwerx-hyprland", "sparkwerx-noctalia")
                 or family in ("gnome", "hyprland", "umbriel"), "waiting for a supported attached compositor")
-        return Seat(identifier, uid, user.pw_name, "wayland")
+        socket, inode = wayland_endpoint(uid, env.get("compositor_pid"), root)
+        return Seat(identifier, uid, user.pw_name, "wayland", wayland_socket=socket, wayland_inode=inode)
     require(greeter or known_gnome or family == "gnome", "waiting for GDM or the logged-in GNOME X11 desktop")
     display = session.get("Display") or env.get("DISPLAY")
     require(re.fullmatch(r":[0-9]+(?:\.[0-9]+)?", display or ""), "waiting for the local X display")
