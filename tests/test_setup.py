@@ -626,8 +626,11 @@ class SetupTests(unittest.TestCase):
         original = snapshot(self.root)
         code, output = self.run_cli(answers=[])
         self.assertEqual(code, 0, output)
-        self.assertIn("onboard", output)
-        self.assertIn("cluster join", output)
+        commands = ("./sparkwerx setup", "./sparkwerx management handoff", "./sparkwerx management verify",
+                    "./sparkwerx onboard --plan", "./sparkwerx onboard --apply",
+                    "./sparkwerx qualify", "./sparkwerx cluster join --plan")
+        positions = [output.index(command) for command in commands]
+        self.assertEqual(positions, sorted(positions))
         self.assertEqual(self.events, [])
         self.assertEqual(snapshot(self.root), original)
 
