@@ -22,14 +22,21 @@ def connected_outputs(card=None, sysfs=Path("/sys/class/drm")):
     outputs = {}
     for node in sysfs.glob(card.name + "-*"):
         name = node.name.removeprefix(card.name + "-")
-        if CONNECTOR.fullmatch(name) and (node / "status").read_text().strip() == "connected":
-            outputs[name] = set((node / "modes").read_text().splitlines())
+        try:
+            if CONNECTOR.fullmatch(name) and (node / "status").read_text().strip() == "connected":
+                outputs[name] = set((node / "modes").read_text().splitlines())
+        except FileNotFoundError:
+            # The connector can disappear between the kernel directory walk and its mode read.
+            continue
     return outputs
 
 
-def physical_output(layout, connected):
-    matches = [name for name, row in layout.items() if row["enabled"] and row["powered"] and row["mode"]
+def physical_outputs(layout, connected):
+    return [name for name, row in layout.items() if row["enabled"] and row["powered"] and row["mode"]
                and f'{row["mode"][0]}x{row["mode"][1]}' in connected.get(name, ())]
+
+
+def unique_output(matches):
     return matches[0] if len(matches) == 1 else ""
 
 
@@ -69,7 +76,8 @@ def select(seat, attempts):
             virtual.retire(record)
             record = None
         layout = virtual.outputs(owner)
-        physical = physical_output(layout, connected)
+        matches = physical_outputs(layout, connected)
+        physical = unique_output(matches)
         if lock == "yes":
             attempts.clear()
             require(physical, "no verified attached output on this locked desktop")
@@ -77,8 +85,7 @@ def select(seat, attempts):
         if record and record["phase"] == "active":
             if record["name"] not in layout:
                 # Nothing with the recorded name survives to adopt or destroy.
-                virtual.RECORD.unlink()
-                record = None
+                virtual.save(dict(record, phase="suspended"))
             else:
                 try:
                     require(record["mode"] == MODE, "existing virtual display uses another mode")
@@ -91,7 +98,7 @@ def select(seat, attempts):
 
     # A changed layout or explicit retry may make creation viable after a refusal.
     # Keep an attached tile usable without repeatedly creating an unusable monitor.
-    require(physical, "no unique connected GB10 output is available to extend")
+    require(matches, "no connected GB10 output matches the active desktop to extend")
     key = (seat, physical, json.dumps(layout, sort_keys=True))
     if attempts.get("last") != key:
         attempts["last"] = key
@@ -100,7 +107,7 @@ def select(seat, attempts):
         except ERRORS as error:
             print(f"MacBook Desktop unavailable: {error}", flush=True)
             # Re-read physical state after any attempted compositor mutation.
-            physical = physical_output(virtual.outputs(owner), connected_outputs())
+            physical = unique_output(physical_outputs(virtual.outputs(owner), connected_outputs()))
             require(physical, "attached output changed during preset preparation")
         else:
             with virtual.locked():
@@ -109,8 +116,10 @@ def select(seat, attempts):
                         "virtual preset ownership changed")
                 layout = virtual.outputs(owner)
                 virtual.check_output(record, layout)
-                return replace(seat, preset_catalog=True, physical_output=physical_output(layout, connected_outputs()),
+                attempts.clear()
+                return replace(seat, preset_catalog=True, physical_output=unique_output(physical_outputs(layout, connected_outputs())),
                                virtual_output=record["name"])
+    require(physical, "no unique verified physical or MacBook output is available")
     return replace(seat, preset_catalog=True, physical_output=physical)
 
 
@@ -127,6 +136,9 @@ def park():
             original = json.loads(saved.read_text())
             require(record is None or dict(record, phase="active") == original, "virtual handoff receipt changed")
         elif record and record["phase"] == "active":
+            if not virtual.owner_alive(record["owner"]):
+                virtual.RECORD.unlink()
+                return
             require(record["mode"] == MODE, "choose attached before adopting a virtual display with another mode")
             original = record
             atomic(saved, json.dumps(original).encode())

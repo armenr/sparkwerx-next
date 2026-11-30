@@ -132,12 +132,16 @@ def save(record):
     atomic(RECORD, json.dumps(record).encode())
 
 
+def owner_alive(owner):
+    try:
+        return owner["boot"] == BOOT.read_text().strip() and owner["ticks"] == start_ticks(owner["pid"])
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
 def remove_output(record):
     owner = record["owner"]
-    try:
-        alive = owner["boot"] == BOOT.read_text().strip() and owner["ticks"] == start_ticks(owner["pid"])
-    except (FileNotFoundError, ProcessLookupError):
-        alive = False
+    alive = owner_alive(owner)
     if alive and record["phase"] != "suspended" and record["name"] in outputs(owner):
         ipc(owner, "output-destroy", record["name"])
         require(record["name"] not in outputs(owner), "Umbriel still lists the owned virtual output")

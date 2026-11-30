@@ -248,7 +248,7 @@ class VirtualTests(unittest.TestCase):
         self.assertEqual(presets.select(GREETER, {}), GREETER)
         self.identity.side_effect = None
         detected.return_value = {}
-        with self.assertRaisesRegex(ValueError, "no unique"):
+        with self.assertRaisesRegex(ValueError, "no connected"):
             presets.select(SEAT, {})
         self.assertFalse(self.actions)
         detected.return_value = {"HDMI-A-1": {"3840x1080"}}
@@ -294,6 +294,12 @@ class VirtualTests(unittest.TestCase):
         command.reset_mock()
         self.assertEqual(main.main(["apply"]), 0)
         command.assert_not_called()
+        # A healthy old listener must not hide an interrupted identical-policy upgrade.
+        presets.park()
+        self.assertEqual(main.main(["apply"]), 0)
+        self.assertEqual(virtual.read(), original)
+        self.assertFalse(presets.saved_path().exists())
+        self.assertEqual(self.actions, [("output-create", NAME, "2560x1600@60")])
         self.assertEqual(main.main(["apply", "--no-moonlight-presets"]), 0)
         self.assertFalse(self.record.exists())
         self.assertEqual(main.deployment(), {"package": pkg, "x11": "x11"})
@@ -302,6 +308,35 @@ class VirtualTests(unittest.TestCase):
         command.reset_mock()
         self.assertEqual(main.main(["apply", "--moonlight-presets"]), 1)
         command.assert_not_called()
+
+    def test_multiple_verified_physical_connectors_offer_only_one_owned_virtual_tile(self):
+        self.mock(presets, "connected_outputs", return_value={"HDMI-A-1": {"3840x1080"}, "DP-1": {"1920x1080"}})
+        self.rows.append(output("DP-1", 3840, 1920, 1080, 60000))
+        def layout(owner, command, *args):
+            result = self.respond(owner, command, *args)
+            if command == "output-create":
+                self.rows[-1]["position"]["x"] = 5760
+            return result
+        self.ipc.side_effect = layout
+        attempts = {}
+        selected = presets.select(SEAT, attempts)
+        self.assertEqual((selected.physical_output, selected.virtual_output), ("", NAME))
+        self.assertEqual(json.loads(presets.catalog(selected)), {"env": {}, "apps": [
+            {"name": "MacBook Desktop", "sparkwerx-output": NAME}]})
+        self.rows.pop()  # A transient hot-unplug can make the owned output disappear.
+        self.assertEqual(presets.select(SEAT, attempts), selected)
+        self.assertEqual(self.actions, [("output-create", NAME, "2560x1600@60")] * 2)
+
+    def test_kernel_connector_check_uses_only_selected_gpu_and_connected_modes(self):
+        for card, connector, status, modes in (("card0", "HDMI-A-2", "connected", "800x600"),
+                                               ("card1", "HDMI-A-1", "connected", "3840x1080\n1920x1080"),
+                                               ("card1", "DP-1", "disconnected", "1920x1080")):
+            node = self.directory / (card + "-" + connector)
+            node.mkdir()
+            (node / "status").write_text(status)
+            (node / "modes").write_text(modes)
+        self.assertEqual(presets.connected_outputs(Path("/dev/dri/card1"), self.directory),
+                         {"HDMI-A-1": {"3840x1080", "1920x1080"}})
 
     def test_interrupted_upgrade_preserves_same_owned_output(self):
         virtual.activate(SEAT, *MODE)

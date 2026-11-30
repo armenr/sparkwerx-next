@@ -312,19 +312,20 @@ def apply(package, backend, retry=False, moonlight_presets=None):
     spec = {"package": package, "x11": backend or (previous["x11"] if previous else "x11")}
     old_presets = bool(previous and previous.get("moonlightPresets"))
     enabled = old_presets if moonlight_presets is None else moonlight_presets
+    selected = tools()
     if enabled:
-        require(tools().get("moonlightPresets") is True and tools().get("strictWlrOutput") is True,
+        require(selected.get("moonlightPresets") is True and selected.get("strictWlrOutput") is True,
                 "this Sunshine package lacks verified per-app WLR output routing")
         spec["moonlightPresets"] = True
     if previous and "previous" in previous:
         require(previous["package"] == package, "finish or roll back the pending Sunshine package switch")
     child = child_state()
     require(previous or child == "inactive", "an unowned capture process is active")
-    if not retry and spec == previous and child == "active" and unit_info(MASTER)["ActiveState"] == "active":
+    if (not retry and spec == previous and child == "active" and not presets.saved_path().exists()
+            and unit_info(MASTER)["ActiveState"] == "active"):
         if listeners(tailscale_address(), capture_info().get("MainPID", "0")) == "verified":
             print("Controller and expected TCP listeners already active. Use --retry for a stalled stream.")
             return
-    selected = tools()
     gid = service_group()
     if enabled and previous:
         presets.park()
@@ -443,6 +444,9 @@ def main(argv=None):
             if child.get("ActiveState") == "active":
                 sockets = listeners(tailscale_address(), child.get("MainPID", "0"))
             print("Capture TCP listeners:", sockets)
+            if os.geteuid() == 0 and DEPLOY.is_file():
+                policy = "enabled" if deployment().get("moonlightPresets") else "disabled"
+                print("Moonlight preset policy:", policy)
             if child.get("ActiveState") == "active":
                 print("Capture source:", worker_source(child.get("MainPID", "")))
             print("Video and input require a Moonlight client check.")
