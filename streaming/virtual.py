@@ -117,7 +117,7 @@ def validate_mode(width, height, fps):
 def read():
     record = json.loads(RECORD.read_text())
     require(isinstance(record, dict) and NAME.fullmatch(record.get("name", ""))
-            and record.get("phase") in ("creating", "active") and isinstance(record.get("owner"), dict),
+            and record.get("phase") in ("creating", "restoring", "active", "suspended") and isinstance(record.get("owner"), dict),
             "unrecognized virtual output receipt")
     return record
 
@@ -126,16 +126,34 @@ def save(record):
     atomic(RECORD, json.dumps(record).encode())
 
 
-def retire(record):
+def remove_output(record):
     owner = record["owner"]
     try:
         alive = owner["boot"] == BOOT.read_text().strip() and owner["ticks"] == start_ticks(owner["pid"])
     except (FileNotFoundError, ProcessLookupError):
         alive = False
-    if alive and record["name"] in outputs(owner):
+    if alive and record["phase"] != "suspended" and record["name"] in outputs(owner):
         ipc(owner, "output-destroy", record["name"])
         require(record["name"] not in outputs(owner), "Umbriel still lists the owned virtual output")
+    return alive
+
+
+def retire(record):
+    remove_output(record)
     RECORD.unlink()
+
+
+def suspend():
+    """Stop the virtual monitor while retaining this login’s explicit source choice."""
+    if RECORD.exists():
+        with locked():
+            if RECORD.exists():
+                record = read()
+                if remove_output(record):
+                    record["phase"] = "suspended"
+                    save(record)
+                else:
+                    RECORD.unlink()
 
 
 def attached():
@@ -160,6 +178,11 @@ def activate(seat, width, height, fps):
         if record:
             require(record["mode"] == mode, "request attached before changing the owned virtual output's mode")
             layout = outputs(owner)
+            if record["phase"] == "suspended":
+                require(record["name"] not in layout, "the suspended virtual output name is occupied")
+                base_layout(layout)
+                record.update(before=layout, phase="restoring")
+                save(record)
             if record["phase"] == "active":
                 check_output(record, layout)
                 return record["name"]
@@ -176,7 +199,11 @@ def activate(seat, width, height, fps):
                 try:
                     created = ipc(owner, "output-create", name, f"{width}x{height}@{fps}")
                 except Rejected:
-                    RECORD.unlink()
+                    if record["phase"] == "restoring":
+                        record["phase"] = "suspended"
+                        save(record)
+                    else:
+                        RECORD.unlink()
                     raise
                 require(created == name, "Umbriel did not confirm the requested name")
             deadline = time.monotonic() + 3
@@ -189,12 +216,15 @@ def activate(seat, width, height, fps):
                         raise
                     time.sleep(0.1)
             require(active_seat() == seat, "active desktop changed during virtual output preparation")
-            record["phase"] = "active"
-            save(record)
+            save(dict(record, phase="active"))
             return name
         except (OSError, ValueError, subprocess.SubprocessError):
-            if RECORD.exists():
-                retire(record)
+            if RECORD.exists() and record["phase"] != "suspended":
+                alive = remove_output(record)
+                if record["phase"] == "restoring" and alive:
+                    save(dict(record, phase="suspended"))
+                else:
+                    RECORD.unlink()
             raise
 
 
@@ -212,6 +242,7 @@ def select(seat):
             return seat
         if record["phase"] == "creating":
             return seat
+        require(record["phase"] == "active", "virtual output suspended; request virtual again or choose attached")
         require(compositor(seat) == owner, "virtual capture compositor identity changed")
         require(run("/usr/bin/loginctl", "show-session", seat.session, "-p", "LockedHint", "--value") == "no",
                 "virtual capture held while the session is locked")

@@ -10,10 +10,10 @@ import sys
 from pathlib import Path
 
 
-def exchange(uid, pid, display, command, args):
+def exchange(uid, pid, display, command, args, *, runtime_parent=Path("/run/user")):
     if os.geteuid() != uid or uid < 1000 or not re.fullmatch(r"wayland-[0-9]+", display):
         raise ValueError("invalid ordinary Wayland login")
-    runtime = Path("/run/user") / str(uid)
+    runtime = runtime_parent / str(uid)
     path = runtime / ("umbriel-" + display + ".sock")
     info = runtime.lstat()
     if runtime.resolve() != runtime or not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:

@@ -426,7 +426,7 @@ def main(argv=None):
         elif args.action == "_cleanup":
             stop_capture()
             try:
-                virtual.attached()
+                virtual.suspend()
             finally:
                 if (STATE / "input-acl.json").exists():
                     input_grant(tools(), grp.getgrnam(GROUP).gr_gid, False)

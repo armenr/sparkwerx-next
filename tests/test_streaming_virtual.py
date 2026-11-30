@@ -2,12 +2,16 @@
 
 from contextlib import ExitStack
 from dataclasses import replace
+import json
+import os
 from pathlib import Path
+import socket
+import threading
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from streaming import main, virtual
+from streaming import main, umbriel_ipc, virtual
 from streaming.seat import Seat
 
 
@@ -173,6 +177,55 @@ class VirtualTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "before changing"):
             virtual.activate(SEAT, 1920, 1080, 60)
         self.assertEqual(len(self.actions), 1)
+
+
+    def test_controller_restart_removes_output_and_holds_same_login_until_explicit_request(self):
+        virtual.activate(SEAT, *MODE)
+        virtual.suspend()
+        self.assertEqual([r["name"] for r in self.rows], ["HDMI-A-1"])
+        with self.assertRaisesRegex(ValueError, "suspended"):
+            virtual.select(SEAT)
+        self.assertEqual(virtual.activate(SEAT, *MODE), NAME)
+        self.assertEqual(virtual.select(SEAT).virtual_output, NAME)
+        virtual.suspend()
+        self.rows.append(output(NAME, 3840, 2560, 1600, 60000))
+        with self.assertRaisesRegex(ValueError, "occupied"):
+            virtual.activate(SEAT, *MODE)
+        self.assertEqual(virtual.select(GREETER), GREETER)
+        self.assertEqual(self.rows[-1]["name"], NAME)
+        self.assertFalse(self.record.exists())
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid() >= 1000, "requires an ordinary Linux UID")
+    def test_real_unix_peer_and_ordinary_uid_before_any_command(self):
+        uid = os.geteuid()
+        runtime = self.directory / str(uid)
+        runtime.mkdir(mode=0o700)
+        path = runtime / "umbriel-wayland-2.sock"
+        received = []
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(str(path))
+            server.listen()
+            server.settimeout(3)
+            def accept():
+                for _ in range(2):
+                    with server.accept()[0] as client:
+                        client.settimeout(3)
+                        with client.makefile("rb") as file:
+                            received.append(file.readline())
+                        if received[-1]:
+                            client.sendall(b'{"ok":[]}\n')
+            thread = threading.Thread(target=accept)
+            thread.start()
+            try:
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    umbriel_ipc.exchange(uid, os.getpid() + 1, "wayland-2", "outputs", [], runtime_parent=self.directory)
+                self.assertEqual(umbriel_ipc.exchange(uid, os.getpid(), "wayland-2", "outputs", [],
+                                                      runtime_parent=self.directory), {"ok": []})
+            finally:
+                thread.join(4)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(received[0], b"")
+        self.assertEqual(json.loads(received[1]), {"cmd": "outputs", "args": []})
 
 
 if __name__ == "__main__":
