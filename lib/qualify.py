@@ -138,14 +138,21 @@ def management_pair(peers, source):
     return management
 
 
-def survey_peer(peer, source, rank, paths, linklocal):
+def survey_peer(peer, source, rank, paths, linklocal, selection=None):
     request = {"rank": rank, "probe_roce": True, "paths": paths, "linklocal": linklocal,
                "nccl_version": NCCL_VERSION_CODE}
+    if selection is not None:
+        request["selection"] = selection
     survey = inspect_rank(peer, source, rank, request)
+    if selection is not None:
+        # A readable table may no longer contain the recorded selection.
+        digest = survey["gid_fingerprint"]
+        if digest is not None and not valid_fingerprint(digest):
+            raise CheckFailed("rank did not report a usable RoCE GID fingerprint")
+        return survey
     versions = survey.get("roce_versions")
     if (not isinstance(versions, list) or not versions or len(versions) > 2
-            or any(type(v) is not int or v not in (1, 2) for v in versions)
-            or not valid_fingerprint(survey.get("gid_fingerprint"))):
+            or any(type(v) is not int or v not in (1, 2) for v in versions)):
         raise CheckFailed("rank did not report a usable RoCE GID survey")
     return survey
 
@@ -154,15 +161,15 @@ def valid_fingerprint(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
-def survey_gid_fingerprints(peers, endpoints):
-    """Read GID eligibility on both nodes without initializing CUDA or NCCL."""
+def survey_gid_fingerprints(peers, endpoints, selections):
+    """Recheck each rank's actual NCCL selection without initializing CUDA or NCCL."""
     try:
-        if len(peers) != 2:
+        if len(peers) != 2 or len(selections) != 2:
             return None
         source = rank_source()
         linklocal = unnumbered_pair(endpoints)
         with ThreadPoolExecutor(max_workers=2) as executor:
-            probes = [executor.submit(survey_peer, peer, source, rank, endpoints[rank], linklocal)
+            probes = [executor.submit(survey_peer, peer, source, rank, endpoints[rank], linklocal, selections[rank])
                       for rank, peer in enumerate(peers)]
             return [probe.result()["gid_fingerprint"] for probe in probes]
     except (CheckFailed, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):

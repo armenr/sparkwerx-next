@@ -92,11 +92,14 @@ def main():
     add_targets(qualify, local_qualification=True)
     if len(sys.argv) == 1 and not commission.on_local_spark():
         print("SparkWerx fleet administration")
+        print("At a new Spark's console, run ./sparkwerx setup as your ordinary user.")
+        print("After enrollment, run ./sparkwerx management handoff there for your login and stable device ID.")
+        print("On your enrolled workstation, run ./sparkwerx management verify and enter those two values.")
+        print("Use the verified login in the fleet commands below.")
         print("  ./sparkwerx onboard --plan USER@SPARK [USER@SECOND]")
         print("  ./sparkwerx onboard --apply USER@SPARK [USER@SECOND]")
         print("  ./sparkwerx qualify USER@SPARK [USER@SECOND]")
         print("  ./sparkwerx cluster join --plan USER@FIRST USER@JOINING-SPARK")
-        print("For a local standalone, first-member or join setup, run ./sparkwerx setup on the Spark.")
         return 0
     args = parser.parse_args(sys.argv[1:] or ["setup"])
     if args.command == "setup" or getattr(args, "assisted", False):

@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import uuid
 
-from lib.fabric_profile import evidence_path
+from lib.fabric_profile import member_evidence_path
 from lib.inspect_spark import gpu_identity
 
 
@@ -172,6 +172,21 @@ def read():
     return _read_record()[0]
 
 
+def sudo_preference():
+    """Local account choice. Earlier releases and remote members still read the same setup.json."""
+    record = _load(_directory() / "sudo-preference.json")
+    if record is None:
+        return None
+    _require(record.keys() == {"passwordless_sudo"} and type(record["passwordless_sudo"]) is bool,
+             "Unreadable passwordless sudo preference. Check sudo-preference.json before rerunning setup.")
+    return record["passwordless_sudo"]
+
+
+def save_sudo_preference(enabled):
+    _require(type(enabled) is bool, "Expected a boolean passwordless sudo choice.")
+    _store(_directory() / "sudo-preference.json", {"passwordless_sudo": enabled})
+
+
 def _check_receipt(gpu, partner, proof, receipt):
     _require(_digest_ok(gpu) and _digest_ok(partner) and gpu != partner, "Two distinct GPU identities are required.")
     _require(isinstance(receipt, dict) and _digest_ok(proof) and receipt_digest(receipt) == proof,
@@ -197,8 +212,14 @@ def _check_first_login(state, partner, first_login):
 
 
 def _project(state, proof, receipt, boot=None, environment=None, first_login=None):
-    path = evidence_path([{"gpu_digest": gpu} for gpu in (state["gpu"], state["partner"])], state["port"])
-    if _load(path) != receipt:
+    path = member_evidence_path([{"gpu_digest": gpu} for gpu in (state["gpu"], state["partner"])], state["port"])
+    try:
+        previous = _load(path)
+        matches_proof = previous is not None and receipt_digest(previous) == proof
+    except ValueError:
+        # A fresh, validated pair acceptance can replace unreadable historical bytes.
+        matches_proof = False
+    if not matches_proof:
         _store(path, receipt)
     updated = dict(state, proof=proof)
     if first_login is not None:
@@ -256,7 +277,7 @@ def _accepted_receipt(gpu, cluster, partner, port):
         if (not state or not state["proof"] or state["gpu"] != gpu or state["partner"] != partner
                 or state["cluster"] != cluster or state["port"] != port):
             return None
-        path = evidence_path([{"gpu_digest": gpu}, {"gpu_digest": partner}], port)
+        path = member_evidence_path([{"gpu_digest": gpu}, {"gpu_digest": partner}], port)
         try:
             receipt = _load(path)
             _check_receipt(gpu, partner, state["proof"], receipt)
@@ -286,7 +307,8 @@ def _worker(operation, fields):
     import inspect
     from lib import fabric_profile, inspect_spark
     functions = (inspect_spark.private_digest, inspect_spark.gpu_identity, fabric_profile._digest,
-                 fabric_profile.evidence_path, _require, _digest_ok, receipt_digest, _cluster_id,
+                 fabric_profile._pair_receipt_path, fabric_profile.member_evidence_path,
+                 _require, _digest_ok, receipt_digest, _cluster_id,
                  _login_ok, _validate, _directory, _fsync_dir, _mkdir, _locked, _store, _load,
                  _read_record, read, _check_receipt, _check_baseline, _check_first_login, _project, accept_pair,
                  _accepted_receipt, _dispatch)

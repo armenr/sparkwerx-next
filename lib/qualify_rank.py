@@ -157,19 +157,23 @@ def checked_paths(paths):
     return mappings
 
 
-def gid_snapshot(mappings, linklocal):
-    """Derive local NCCL choices and a stable digest from the same sysfs reads."""
+def gid_snapshot(mappings, linklocal, selection=None):
+    """Map each usable (RoCE version, NCCL index) to its two-rail evidence."""
     common = None
-    records = []
+    records = {}
     for dev, roce in mappings:
         port = Path("/sys/class/infiniband") / roce / "ports/1"
         try:
             # A factory HCA can publish a v2 GID without a matching local
             # address. v2 uses IP, while v1 link-local GIDs operate at L2.
-            assigned = {ipaddress.ip_address(a["local"]) for a in current_addresses(dev)
-                        if a["family"] in ("inet", "inet6") and not a.get("tentative") and not a.get("dadfailed")}
+            assigned = set()
+            if selection is None or selection[0] == 2:
+                assigned = {ipaddress.ip_address(a["local"]) for a in current_addresses(dev)
+                            if a["family"] in ("inet", "inet6") and not a.get("tentative") and not a.get("dadfailed")}
             choices = set()
             for entry in (port / "gids").iterdir():
+                if selection is not None and selection[1] is not None and entry.name != str(selection[1]):
+                    continue
                 gid = ipaddress.IPv6Address(entry.read_text().strip())
                 if linklocal:
                     if not gid.is_link_local or gid == ipaddress.IPv6Address("fe80::"):
@@ -187,18 +191,20 @@ def gid_snapshot(mappings, linklocal):
                     version = 2
                 else:
                     continue
-                records.append((dev, roce, version, index, gid.compressed))
                 # NCCL selects a per-HCA index automatically on numbered v2.
-                choices.add((version, index if linklocal else None))
+                choice = (version, index if linklocal else None)
+                records.setdefault(choice, []).append((dev, roce, version, index, gid.compressed))
+                choices.add(choice)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             raise QualificationError("could not inspect the selected RoCE GID table") from None
         common = choices if common is None else common & choices
-    if not common:
+    if not common and selection is None:
         raise QualificationError("no common usable RoCE GID profile on the selected HCAs")
-    profiles = {version: min(index for v, index in common if v == version) for version in {v for v, _ in common}}
-    canonical = json.dumps(sorted(records), separators=(",", ":")).encode("ascii")
-    fingerprint = hashlib.sha256(b"sparkwerx:gid:v1:" + canonical).hexdigest()
-    return profiles, fingerprint
+    fingerprints = {}
+    for choice in common:
+        canonical = json.dumps(sorted(records[choice]), separators=(",", ":")).encode("ascii")
+        fingerprints[choice] = hashlib.sha256(b"sparkwerx:gid:v2:" + canonical).hexdigest()
+    return fingerprints
 
 
 def counters(mappings):
@@ -312,16 +318,17 @@ def configure_transport(request, mappings, debug):
                       NCCL_IB_ADDR_FAMILY="AF_INET", NCCL_DEBUG="INFO", NCCL_DEBUG_SUBSYS="INIT,NET",
                       NCCL_DEBUG_FILE=f"/proc/self/fd/{debug.fileno()}")
     linklocal = request.get("linklocal", False)
-    profiles, fingerprint = gid_snapshot(mappings, linklocal)
+    profiles = gid_snapshot(mappings, linklocal)
     version_roce, gid_index = 2, None
     if linklocal:
         # Agree on the encapsulation with the other rank, retaining a local
         # GID index (numerical indices can differ between nodes).
-        compatible = set(profiles).intersection(request["roce_versions"])
+        compatible = [choice for choice in profiles if choice[0] in request["roce_versions"]]
         if not compatible:
             raise QualificationError("no common usable RoCE version across the two nodes")
-        version_roce = max(compatible)
-        gid_index = profiles[version_roce]
+        # Layer-2 v1 does not need an IP address between NetworkManager retries.
+        # Prefer it on a direct unnumbered pair, then the lowest common local index.
+        version_roce, gid_index = min(compatible)
         interface, family = bootstrap_interface(request.get("management"))
         os.environ.update(NCCL_SOCKET_IFNAME="=" + interface, NCCL_SOCKET_FAMILY=family,
                           NCCL_IB_GID_INDEX=str(gid_index),
@@ -337,7 +344,7 @@ def configure_transport(request, mappings, debug):
     os.environ["NCCL_IB_ROCE_VERSION_NUM"] = str(version_roce)
     # A user-provided fixed rendezvous address would override our private unique ID.
     os.environ.pop("NCCL_COMM_ID", None)
-    return version_roce, gid_index, fingerprint
+    return version_roce, gid_index, profiles[version_roce, gid_index]
 
 
 def all_reduce(cuda, source, output, request, mappings, debug):
@@ -391,6 +398,9 @@ def all_reduce(cuda, source, output, request, mappings, debug):
     channels = peer_channels(logs, rank)
     if not all(channels.values()):
         raise QualificationError("NCCL did not report both send and receive peer channels via NET/IB")
+    selection = (version_roce, gid_index)
+    if gid_snapshot(mappings, request["linklocal"], selection).get(selection) != fingerprint:
+        raise QualificationError("the selected RoCE GIDs changed during qualification")
     return {"nccl_version": version, "transport": "NET/IB", "roce_version": version_roce, "gid_index": gid_index,
             "gid_fingerprint": fingerprint, "roce_tx_rx_bytes": deltas,
             "channels": channels, "iterations": ITERATIONS, "seconds": seconds}
@@ -402,8 +412,10 @@ def run(request):
     if request.get("probe_ssh"):
         return {"management": ssh_addresses()}
     if request.get("probe_roce"):
-        profiles, fingerprint = gid_snapshot(checked_paths(paths), request["linklocal"])
-        return {"roce_versions": sorted(profiles), "gid_fingerprint": fingerprint}
+        profiles = gid_snapshot(checked_paths(paths), request["linklocal"], request.get("selection"))
+        if "selection" in request:
+            return {"gid_fingerprint": profiles.get(tuple(request["selection"]))}
+        return {"roce_versions": sorted({version for version, _ in profiles})}
     gpu = gpu_identity()
     mappings = checked_paths(paths) if paths is not None else []
     cuda = cuda_library("cudart")

@@ -1,6 +1,7 @@
 """Exercise the workstation protocol and the evidence it accepts without contacting hardware."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import base64
 from io import StringIO
 import json
 import os
@@ -10,7 +11,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from lib import qualify, qualify_rank, transport
 
@@ -44,7 +45,12 @@ class QualificationTests(unittest.TestCase):
                 print(json.dumps([sys.argv[2], rank, job["linklocal"]]), file=log)
             fingerprint = ("e" if sys.argv[2].startswith("ada@") else "f") * 64
             if job.get("probe_roce"):
-                survey = None if os.environ.get("QUAL_FAULT") == "malformed-survey" else {"roce_versions": [1, 2], "gid_fingerprint": fingerprint}
+                survey = {"roce_versions": [1, 2]}
+                if "selection" in job:
+                    wanted = [1, 7 if sys.argv[2].startswith("ada@") else 9]
+                    survey = {"gid_fingerprint": fingerprint if job["selection"] == wanted else None}
+                if os.environ.get("QUAL_FAULT") == "malformed-survey":
+                    survey = {}
                 print(json.dumps({"result": survey}))
                 sys.exit(0)
             record = {"rank": rank, "verified_elements": 1048576, "bytes": 4194304,
@@ -149,11 +155,14 @@ class QualificationTests(unittest.TestCase):
                 self.assertEqual(received, [])
 
     def test_survey_returns_rank_ordered_fingerprints_and_fails_closed(self):
-        observed = qualify.survey_gid_fingerprints(self.peers, self.endpoints)
+        selections = [(1, 7), (1, 9)]
+        observed = qualify.survey_gid_fingerprints(self.peers, self.endpoints, selections)
         self.assertEqual(observed, ["e" * 64, "f" * 64])
-        self.assertEqual(qualify.survey_gid_fingerprints(self.peers[::-1], self.endpoints[::-1]), observed[::-1])
+        self.assertEqual(qualify.survey_gid_fingerprints(self.peers[::-1], self.endpoints[::-1], selections[::-1]),
+                         observed[::-1])
+        self.assertEqual(qualify.survey_gid_fingerprints(self.peers, self.endpoints, selections[::-1]), [None, None])
         with patch.dict(os.environ, QUAL_FAULT="malformed-survey"):
-            self.assertIsNone(qualify.survey_gid_fingerprints(self.peers, self.endpoints))
+            self.assertIsNone(qualify.survey_gid_fingerprints(self.peers, self.endpoints, selections))
 
     def test_rejected_receipt_cannot_print_success(self):
         def reject(_results):
@@ -195,43 +204,45 @@ class QualificationTests(unittest.TestCase):
         addresses = [{"family": "inet6", "local": "fe80::2"}]
         with patch.object(qualify_rank, "Path", return_value=self.root), \
                 patch.object(qualify_rank, "current_addresses", return_value=addresses):
-            profiles, initial = qualify_rank.gid_snapshot(interfaces, True)
-            self.assertEqual(profiles, {1: 0, 2: 1})
-            self.assertEqual(qualify_rank.gid_snapshot(interfaces[::-1], True)[1], initial)
+            initial = qualify_rank.gid_snapshot(interfaces, True)
+            self.assertEqual(set(initial), {(1, 0), (2, 1)})
+            self.assertEqual(qualify_rank.gid_snapshot(interfaces[::-1], True), initial)
             addresses.clear()
-            profiles, v1 = qualify_rank.gid_snapshot(interfaces, True)
-            self.assertNotEqual(v1, initial)
-            self.assertEqual(profiles, {1: 0})
+            v1 = {(1, 0): initial[1, 0]}
+            self.assertEqual(qualify_rank.gid_snapshot(interfaces, True), v1)
+            self.assertEqual(qualify_rank.gid_snapshot(interfaces, True, (2, 1)), {})
             gid = self.root / "rdmaA/ports/1/gids/0"
             gid.write_text("fe80:0000:0000:0000:0000:0000:0000:0001")
-            self.assertEqual(qualify_rank.gid_snapshot(interfaces, True)[1], v1)
+            self.assertEqual(qualify_rank.gid_snapshot(interfaces, True, (1, 0)), v1)
             gid.write_text("fe80::a")
-            self.assertNotEqual(qualify_rank.gid_snapshot(interfaces, True)[1], v1)
+            self.assertNotEqual(qualify_rank.gid_snapshot(interfaces, True, (1, 0)), v1)
             (self.root / "rdmaA/ports/1/gid_attrs/ndevs/0").write_text("another")
             with self.assertRaisesRegex(qualify_rank.QualificationError, "no common usable"):
                 qualify_rank.gid_snapshot(interfaces, True)
             addresses.append({"family": "inet", "local": "192.0.2.4"})
-            numbered, digest = qualify_rank.gid_snapshot(interfaces, False)
-            self.assertEqual(numbered, {2: None})
+            numbered = qualify_rank.gid_snapshot(interfaces, False)
+            self.assertEqual(set(numbered), {(2, None)})
             # Numbered NCCL auto-selection permits distinct local indices per HCA.
             port = self.root / "rdmaA/ports/1"
             for directory in ("gids", "gid_attrs/types", "gid_attrs/ndevs"):
                 (port / directory / "3").rename(port / directory / "6")
-            self.assertNotEqual(qualify_rank.gid_snapshot(interfaces, False)[1], digest)
+            self.assertNotEqual(qualify_rank.gid_snapshot(interfaces, False, (2, None)), numbered)
             addresses.clear()
             with self.assertRaisesRegex(qualify_rank.QualificationError, "no common usable"):
                 qualify_rank.gid_snapshot(interfaces, False)
 
     def test_numbered_and_unnumbered_ranks_use_the_factory_memlock_profile(self):
         mappings = [("net0", "hca0"), ("net1", "hca1")]
-        for linklocal in (False, True):
-            with self.subTest(linklocal=linklocal), patch.dict(os.environ, {}, clear=True), \
-                    patch.object(qualify_rank, "gid_snapshot", return_value=({1: 7} if linklocal else {2: None}, "e" * 64)), \
+        for linklocal, versions, selected in ((False, [2], (2, None)), (True, [1, 2], (1, 7)), (True, [2], (2, 3))):
+            profiles = {(1, 7): "a" * 64, (1, 8): "b" * 64, (2, 3): "c" * 64} if linklocal else {(2, None): "d" * 64}
+            with self.subTest(linklocal=linklocal, versions=versions), patch.dict(os.environ, {}, clear=True), \
+                    patch.object(qualify_rank, "gid_snapshot", return_value=profiles), \
                     patch.object(qualify_rank, "Path", return_value=self.root), tempfile.TemporaryFile() as debug:
                 version, index, fingerprint = qualify_rank.configure_transport(
-                    {"linklocal": linklocal, "roce_versions": [1, 2]}, mappings, debug)
-                self.assertEqual((version, index), (1, 7) if linklocal else (2, None))
-                self.assertEqual(fingerprint, "e" * 64)
+                    {"linklocal": linklocal, "roce_versions": versions}, mappings, debug)
+                self.assertEqual((version, index), selected)
+                self.assertEqual(fingerprint, profiles[selected])
+                self.assertEqual(os.environ.get("NCCL_IB_GID_INDEX"), str(index) if linklocal else None)
                 self.assertEqual(os.environ["NCCL_NET"], "IB")
                 self.assertEqual(os.environ["NCCL_BUFFSIZE"], "262144")
                 self.assertEqual(os.environ["NCCL_PROTO"], "Simple")
@@ -239,6 +250,26 @@ class QualificationTests(unittest.TestCase):
                 self.assertEqual(os.environ["NCCL_MAX_CTAS"], "2")
                 self.assertEqual(os.environ["NCCL_IB_HCA"], "=hca0:1,hca1:1")
                 self.assertEqual(os.environ["NCCL_SOCKET_IFNAME"], "=tailscale0" if linklocal else "=net0")
+
+    def test_a_rank_refuses_evidence_if_its_selected_gid_changes_during_the_collective(self):
+        installed = self.root / ".local/share/sparkwerx/current/lib/libnccl.so.2"
+        installed.parent.mkdir(parents=True)
+        installed.touch()
+        mappings = [("net0", "hca0"), ("net1", "hca1")]
+        job = {"rank": 1, "id": base64.b64encode(bytes(128)).decode(), "nccl_version": 23207,
+               "linklocal": True, "roce_versions": [1]}
+        empty = {hca: [0, 0] for _, hca in mappings}
+        payload = {hca: [33554432, 33554432] for _, hca in mappings}
+        tables = Mock(side_effect=[{(1, 0): "a" * 64}, {(1, 0): "b" * 64}])
+        with patch.object(Path, "home", return_value=self.root), patch.dict(os.environ), tempfile.TemporaryFile() as debug, \
+                patch.multiple(qualify_rank, library=Mock(), checked=Mock(), cuda_version=Mock(return_value=23207),
+                               bootstrap_interface=Mock(return_value=("tailscale0", "AF_INET")),
+                               gid_snapshot=tables, counters=Mock(side_effect=[empty, payload])):
+            debug.write(b"Channel 0/1: 1[0] -> 0[0] [send] via NET/IB/0\n"
+                        b"Channel 0/1: 0[0] -> 1[0] [receive] via NET/IB/1\n")
+            with self.assertRaisesRegex(qualify_rank.QualificationError, "selected RoCE GIDs changed"):
+                qualify_rank.all_reduce(None, None, None, job, mappings, debug)
+        self.assertEqual(tables.call_args.args, (mappings, True, (1, 0)))
 
     def test_native_failure_reports_only_fixed_actionable_warning_categories(self):
         error = qualify_rank.NativeError("ncclAllReduce", 2)

@@ -147,17 +147,18 @@ def _match(path, destination):
 def _systemctl(*args):
     cmd = ["/usr/bin/systemctl", "--system", "--no-pager", "--no-ask-password", *args]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=45,
-                            env={"LANG": "C", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
+                            env={"LANG": "C", "TZ": "UTC", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
     if result.returncode != 0 and not (args[0] == "show" and "LoadState=not-found" in result.stdout.splitlines()):
         raise ValueError(f"systemctl {' '.join(args)} failed: {result.stderr.strip() or result.returncode}")
     return result.stdout
 
 
-def _unit_state(name, fragment, owned):
+def _unit_state(name, fragment, owned, observations=()):
     props = ("LoadState", "ActiveState", "Job", "DropInPaths", "FragmentPath", "NeedDaemonReload")
-    output = _systemctl("show", name, "--all", "--property=" + ",".join(props))
+    formatting = ["--timestamp=us+utc"] if observations else []
+    output = _systemctl("show", name, "--all", *formatting, "--property=" + ",".join(props + observations))
     state = dict(line.split("=", 1) for line in output.splitlines())
-    if (set(state) != set(props) or state["DropInPaths"]
+    if (state.keys() - set(observations) != set(props) or state["DropInPaths"]
             or state["NeedDaemonReload"] not in ("yes", "no")):
         raise ValueError(f"Incomplete service manager state or conflicting drop-in for {name}")
     if state["LoadState"] == "not-found" and not state["FragmentPath"] and state["ActiveState"] == "inactive":
@@ -168,7 +169,7 @@ def _unit_state(name, fragment, owned):
     return state
 
 
-def _inspect(package, selected, owned):
+def _inspect(package, selected, owned, *, observations=False):
     links = _links(package, selected)
     _parents(SYSTEM / SERVICE)
     # Before bootstrap a factory node can have neither Nix nor an XDG autostart directory.
@@ -193,8 +194,10 @@ def _inspect(package, selected, owned):
                 if found not in links or not owned:
                     raise ValueError(f"Conflicting systemd configuration at {found}")
     fragment = package / "lib/systemd/system"
-    timer = _unit_state(_timer(selected), fragment / _timer(selected), owned)
-    service = _unit_state(SERVICE, fragment / SERVICE, owned)
+    timer = _unit_state(_timer(selected), fragment / _timer(selected), owned,
+                        ("LastTriggerUSec", "NextElapseUSecRealtime") if observations else ())
+    service = _unit_state(SERVICE, fragment / SERVICE, owned,
+                          ("ExecMainStartTimestamp", "ExecMainExitTimestamp", "Result") if observations else ())
     return links, timer, service
 
 
@@ -275,10 +278,21 @@ def _run(action, requested):
     if action == "enable":
         _package(PACKAGE)
         _parents(GCROOT)
-    links, timer, service = _inspect(package, selected, enrolled is not None)
+    links, timer, service = _inspect(package, selected, enrolled is not None, observations=action == "status")
     current = _status(package, selected, enrolled is not None, links, timer, service)
 
     if action == "status":
+        started = service.get("ExecMainStartTimestamp") or None
+        finished = service.get("ExecMainExitTimestamp") or None
+        # A never-run oneshot also reports Result=success. Only expose a result
+        # after the main process actually started and finished.
+        completed = started and finished and service["ActiveState"] in ("inactive", "failed")
+        current["observations"] = {
+            "timer": {"last_trigger_utc": timer.get("LastTriggerUSec") or None,
+                      "next_due_utc": timer.get("NextElapseUSecRealtime") or None},
+            "service": {"active_state": service["ActiveState"], "last_start_utc": started,
+                        "last_exit_utc": finished, "result": service.get("Result") if completed else None},
+        }
         return current
     if action in ("plan", "enable"):
         compatible = not enrolled or enrolled == (PACKAGE, requested)

@@ -165,6 +165,13 @@ class OnboardPlanTests(unittest.TestCase):
         self.peers[SIBLING]["fabric_config"]["networks"]["eth0"] = ["192.0.2.2/24"]
         self.fixtures = self.work / "peers.json"
         self.calls = self.work / "calls.jsonl"
+        for index, facts in enumerate(self.peers.values()):
+            for path in facts["interfaces"]:
+                port = self.work / facts["account"] / path["roce"] / "ports/1"
+                for slot, address, kind in ((index, "fe80::1", "IB/RoCE v1"), (3, "fe80::3", "RoCE v2")):
+                    for group, value in (("gids", address), ("gid_attrs/types", kind), ("gid_attrs/ndevs", path["name"])):
+                        (port / group).mkdir(parents=True, exist_ok=True)
+                        (port / group / str(slot)).write_text(value)
         tailscale = self.work / "tailscale"
         tailscale.write_text(f"#!{sys.executable}\n" + textwrap.dedent("""\
             import ast
@@ -188,7 +195,7 @@ class OnboardPlanTests(unittest.TestCase):
             workload = command == "python3 -u -"
             if command != expected_probe and not environment_apply and not environment_status and not workload:
                 sys.exit("unexpected command for the fixture transport")
-            # Parse the shipped program to catch truncation without executing it here.
+            # Check the shipped program before supplying fixture observations.
             program = sys.stdin.read()
             if not program.strip():
                 sys.exit("empty remote program")
@@ -209,7 +216,8 @@ class OnboardPlanTests(unittest.TestCase):
                 print("Standalone activation verified: NCCL fixture")
                 sys.exit(0)
             if workload:
-                job = ast.parse(program).body[-1].value
+                tree = ast.parse(program)
+                job = tree.body.pop().value
                 assert job.func.id == "serve" and job.args[0].func.attr == "loads"
                 request = json.loads(job.args[0].args[0].value)
                 rank = request["rank"]
@@ -218,20 +226,27 @@ class OnboardPlanTests(unittest.TestCase):
                                key=lambda path: path["pci_bdf"])
                 assert request["paths"] == paths and request["linklocal"] is True
                 assert request["nccl_version"] == 23207
-                digest = hashlib.sha256((peer + response.get("gid_fixture", "initial")).encode()).hexdigest()
+                # Run the shipped GID survey and NCCL selection against both fixture rails.
+                worker = {}
+                exec(compile(tree, "<rank worker>", "exec"), worker)
+                mappings = [(path["name"], path["roce"]) for path in paths]
+                addresses = [{"family": "inet6", "local": "fe80::3"}] if response.get("v2_assigned", True) else []
+                worker.update(Path=lambda _: peers.parent / response["account"], current_addresses=lambda _: addresses,
+                              checked_paths=lambda _: mappings, bootstrap_interface=lambda _: ("tailscale0", "AF_INET"))
                 if request.get("probe_roce"):
-                    print(json.dumps({"result": {"roce_versions": [1, 2], "gid_fingerprint": digest}}))
+                    print(json.dumps({"result": worker["run"](request)}))
                     sys.exit(0)
                 assert action in ("apply", "qualify")
+                version, index, digest = worker["configure_transport"](request, mappings, sys.stderr)
                 token = base64.b64encode(bytes(range(128))).decode()
                 if rank == 0:
-                    print(json.dumps({"id": token, "roce_version": 1}), flush=True)
+                    print(json.dumps({"id": token, "roce_version": version}), flush=True)
                 else:
                     assert request["id"] == token
                 record = {"rank": rank, "verified_elements": 1048576, "bytes": 4194304,
                           "gpu": response["gpu_digest"], "cuda_runtime": 13000, "cuda_driver": 13000,
                           "iterations": 8, "seconds": 0.02, "nccl_version": 23207,
-                          "transport": "NET/IB", "roce_version": 1, "gid_index": rank, "gid_fingerprint": digest,
+                          "transport": "NET/IB", "roce_version": version, "gid_index": index, "gid_fingerprint": digest,
                           "channels": {"send": 1, "receive": 1},
                           "roce_tx_rx_bytes": {path["roce"]: [16777216, 16777216] for path in paths}}
                 print(json.dumps({"result": record}))
@@ -681,6 +696,8 @@ class OnboardPlanTests(unittest.TestCase):
         self.assertEqual(code, 0, report)
         self.assert_plan(report, "no-change", label="Fabric")
         self.assertIn("Qualification: two-GPU all-reduce verified", report)
+        self.assertIn("RoCE v1, local GID index 0", report)
+        self.assertIn("RoCE v1, local GID index 1", report)
         self.assertIn("NET/IB", report)
         self.assert_existing_fabric_calls(environment=("apply", "status"), qualification=True)
 
@@ -690,18 +707,59 @@ class OnboardPlanTests(unittest.TestCase):
         self.assert_plan(report, "no-change")
         self.assertIn("Qualification record for this boot and setup: present", report)
 
-        self.peers[PILOT]["gid_fixture"] = "changed-on-same-boot"
+        receipt = next((self.work / "state/sparkwerx/operator-fabric").glob("*.json"))
+        accepted = receipt.read_bytes()
+        for pilot_v2, sibling_v2 in ((False, False), (True, False), (False, True), (True, True)):
+            self.peers[PILOT]["v2_assigned"] = pilot_v2
+            self.peers[SIBLING]["v2_assigned"] = sibling_v2
+            code, report = self.cli(SIBLING, PILOT)
+            self.assertEqual(code, 0, report)
+            self.assert_plan(report, "no-change")
+            self.assertIn("Qualification record for this boot and setup: present", report)
+            self.assertEqual(receipt.read_bytes(), accepted)
+
+        pilot_gid = self.work / "ada" / self.port_paths(PILOT)[0]["roce"] / "ports/1/gids/0"
+        sibling_gid = self.work / "sam" / self.port_paths(SIBLING)[1]["roce"] / "ports/1/gids/1"
+        pilot_gid.write_text("fe80::9")
         code, report = self.cli(PILOT, SIBLING)
         self.assertEqual(code, 0, report)
         self.assertIn("Qualification record for this boot and setup: absent", report)
-        del self.peers[PILOT]["gid_fixture"]
+        self.assertIn("The eligible RoCE GIDs differ from the saved receipt on destination 1", report)
+        code, report = self.cli(SIBLING, PILOT)
+        self.assertEqual(code, 0, report)
+        self.assertIn("The eligible RoCE GIDs differ from the saved receipt on destination 2", report)
+        sibling_gid.write_text("fe80::8")
+        code, report = self.cli(PILOT, SIBLING)
+        self.assertEqual(code, 0, report)
+        self.assertIn("The eligible RoCE GIDs differ from the saved receipt on both destinations", report)
+        sibling_gid.write_text("fe80::1")
+        pilot_gid.write_text("fe80::1")
+        code, report = self.cli(PILOT, SIBLING)
+        self.assertEqual(code, 0, report)
+        self.assertIn("Qualification record for this boot and setup: present", report)
 
         self.environment_receipt(PILOT).write_text("e" * 64)
         code, report = self.cli(PILOT, SIBLING)
         self.assertEqual(code, 0, report)
         self.assert_plan(report, "no-change")
         self.assertIn("Qualification record for this boot and setup: absent", report)
+        self.assertIn("The saved setup fingerprint differs", report)
         self.assert_existing_fabric_calls(environment=("status",))
+
+    def test_one_v2_only_member_qualifies_and_loss_of_its_address_invalidates_its_receipt(self):
+        self.cable_pair()
+        rail = self.port_paths(SIBLING)[0]["roce"]
+        (self.work / "sam" / rail / "ports/1/gid_attrs/ndevs/1").write_text("unrelated")
+        code, report = self.cli(PILOT, SIBLING, action="apply")
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report.count("RoCE v2, local GID index 3"), 2)
+        self.assertIn("record for this boot and setup: present", self.cli(SIBLING, PILOT)[1])
+        self.peers[SIBLING]["v2_assigned"] = False
+        code, report = self.cli(PILOT, SIBLING)
+        self.assertEqual(code, 0, report)
+        self.assertIn("record for this boot and setup: absent", report)
+        self.assertIn("GIDs differ from the saved receipt on destination 2", report)
+        self.assertNotIn("fe80", report)
 
     def test_unreadable_user_environment_blocks_overall_plan_without_changing_fabric_plan(self):
         self.cable_pair()

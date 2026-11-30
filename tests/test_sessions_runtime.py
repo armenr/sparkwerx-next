@@ -38,10 +38,17 @@ class RuntimeTest(unittest.TestCase):
                     "libnvidia-egl-xcb.so.1",
                 )
             }
-            tools = {key: str(root / key) for key in ("libgbm.so.1", "libdrm.so.2")}
+            tools = {
+                key: str(root / key)
+                for key in ("libgbm.so.1", "libdrm.so.2", "libwayland-server.so.0")
+            }
             directory = root / "session"
             env = graphics.bridge(directory, libs, tools, vulkan_icd=icd)
             self.assertEqual(env["LD_LIBRARY_PATH"], str(directory))
+            self.assertEqual(
+                (directory / "libwayland-server.so.0").readlink(),
+                Path(tools["libwayland-server.so.0"]),
+            )
             self.assertEqual(env["GBM_BACKEND"], "nvidia-drm")
             self.assertEqual(
                 [

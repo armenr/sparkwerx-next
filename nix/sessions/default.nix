@@ -58,6 +58,7 @@ let
       pamHelper = "${pamHelper}/bin/noctalia-pam-helper";
       "libgbm.so.1" = "${libgbm}/lib/libgbm.so.1";
       "libdrm.so.2" = "${libdrm}/lib/libdrm.so.2";
+      "libwayland-server.so.0" = "${wayland}/lib/libwayland-server.so.0";
       binDirs = lib.makeBinPath programs;
       dataDirs = lib.makeSearchPath "share" programs;
       portals = {

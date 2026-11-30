@@ -58,6 +58,34 @@ def gpu(sysfs=Path("/sys/class/drm"), devices=Path("/dev/dri")):
     return next(iter(pairs.values()))
 
 
+def require_greeter_kms(root=Path("/")):
+    """Check the card the greeter will hand to wlroots without taking the seat."""
+    sysfs = root / "sys/class/drm"
+    try:
+        enabled = modeset(root / "sys/module/nvidia_drm/parameters/modeset")
+        require(
+            enabled is not False,
+            "NVIDIA DRM modesetting is disabled on this boot. Keep Ubuntu GDM.",
+        )
+        require(
+            enabled is True or os.geteuid() != 0,
+            "cannot verify NVIDIA DRM modesetting as root. Keep Ubuntu GDM.",
+        )
+        devices = gpu(sysfs, root / "dev/dri")
+        card = devices["card"].name
+        for connector in sorted(sysfs.glob(f"{card}-*")):
+            if (connector / "status").read_text().strip() == "connected" and (
+                connector / "modes"
+            ).read_text().strip():
+                return devices
+    except OSError as error:
+        raise SessionError(f"cannot inspect GB10 display devices: {error}") from error
+    raise SessionError(
+        f"GB10 {card} has no connected KMS output with an advertised mode. "
+        "Check the physical display connection and keep Ubuntu GDM."
+    )
+
+
 def driver_files(driver_dir, release):
     require(
         re.fullmatch(r"\d+(?:\.\d+){1,3}", release), "unexpected NVIDIA driver release"
@@ -128,7 +156,9 @@ def bridge(
     for name, source in files.items():
         (directory / name).symlink_to(source)
     (directory / "nvidia-drm_gbm.so").symlink_to(files["libnvidia-allocator.so.1"])
-    for name in ("libgbm.so.1", "libdrm.so.2"):
+    # Ubuntu's EGL Wayland plugin needs the server ABI even in a client-only
+    # process. The compositor already has it loaded; Noctalia and Luciole don't.
+    for name in ("libgbm.so.1", "libdrm.so.2", "libwayland-server.so.0"):
         (directory / name).symlink_to(tools[name])
 
     def icd(name, library):
@@ -163,13 +193,14 @@ def bridge(
     }
 
 
-def factory_environment(directory, tools):
+def factory_environment(directory, tools, *, devices=None):
     require(os.getuid() != 0, "graphics must run as the login or greeter account")
     require(
         modeset() is not False,
         "the running NVIDIA driver reports DRM modesetting disabled",
     )
-    devices = gpu()
+    if devices is None:
+        devices = gpu()
     result = subprocess.run(
         ["/usr/bin/nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
         check=True,

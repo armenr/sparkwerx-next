@@ -50,6 +50,9 @@ WORKER = STATE / "guard.pyz"
 MANAGED = (*PAM, CONFIG, UNIT_PATH, WORKER)
 FACTORY_TARGET = "graphical.target"
 TIMEOUT = "10min"
+FRONTEND_TIMEOUT = 30
+DAEMON_LOSS_GRACE = 4
+GREETER_EXE = re.compile(STORE.pattern + r"/bin/(noctalia-greeter(?:-compositor)?)")
 SAFE_ENV = {"PATH": "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
 
 
@@ -123,8 +126,13 @@ def timer_name(record):
     return "sparkwerx-greeter-recover-" + record["id"]
 
 
-def generate(bundle, greeter, gdm):
-    command = shlex.join(["/usr/bin/env", "XDG_DATA_DIRS=/usr/local/share:/usr/share", greeter])
+def watch_name(record):
+    return "sparkwerx-greeter-watch-" + record["id"] + ".service"
+
+
+def generate(bundle, greeter, gdm, identifier):
+    command = shlex.join(["/usr/bin/env", "XDG_DATA_DIRS=/usr/local/share:/usr/share",
+                          "SPARKWERX_GREETER_TRIAL=" + identifier, greeter])
     config = f"""[terminal]
 vt = 1
 switch = true
@@ -235,6 +243,7 @@ class Host:
                 and all(hex_id(value, 64) for value in files.values()),
                 "unrecognized greeter transaction file ownership")
         require(type(record.get("requireXorg", False)) is bool, "unrecognized greeter confirmation policy")
+        require(type(record.get("watchFrontend", False)) is bool, "unrecognized greeter recovery policy")
         if record["phase"] == "confirmed":
             proof = record.get("proof")
             require(isinstance(proof, dict) and proof.get("seat") == "seat0" and proof.get("vt") == 1
@@ -366,15 +375,94 @@ class Host:
         return result
 
     def process_sockets(self, process, listeners):
-        paths = []
+        return [listeners[fd] for fd in self.socket_fds(process) if fd in listeners]
+
+    def socket_fds(self, process):
+        sockets = set()
         for entry in (process / "fd").iterdir():
             try:
-                socket = listeners.get(os.readlink(entry))
+                target = os.readlink(entry)
             except FileNotFoundError:
                 continue
-            if socket:
-                paths.append(socket)
-        return paths
+            if target.startswith("socket:["):
+                sockets.add(target)
+        return sockets
+
+    def unix_connections(self):
+        # Linux iproute2's UNIX diagnostic records identify both peer inodes.
+        # The server's accepted stream has the listener's pathname, while the
+        # client end usually has no pathname, even for a connected client.
+        try:
+            rows = self.command("/usr/bin/ss", "-xnH").splitlines()
+        except FileNotFoundError:
+            raise GreeterError("Ubuntu iproute2's ss is required to verify the greeter display connection") from None
+        connections = []
+        for row in rows:
+            fields = row.split()
+            if len(fields) == 8 and fields[:2] == ["u_str", "ESTAB"]:
+                path, local, remote = fields[4], fields[5], fields[7]
+                connections.append((path, f"socket:[{local}]", f"socket:[{remote}]"))
+        return connections
+
+    def frontend_ready(self, record):
+        """Match the packaged compositor's listener to its own fresh greeter client."""
+        uid = pwd.getpwnam(USER).pw_uid
+        listeners = self.listeners()
+        clients, servers = {}, {}
+        for proc in self.path("/proc").iterdir():
+            if not proc.name.isdigit():
+                continue
+            try:
+                kind = GREETER_EXE.fullmatch(os.readlink(proc / "exe"))
+                if not kind:
+                    continue
+                identity = re.search(r"^Uid:\s+(\d+)\s+(\d+)", (proc / "status").read_text(), re.M)
+                fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+                if not identity or int(identity[1]) != uid or int(identity[2]) != uid or int(fields[19]) < record["startTicks"]:
+                    continue
+                env = dict(item.split(b"=", 1) for item in (proc / "environ").read_bytes().split(b"\0") if b"=" in item)
+                if record.get("watchFrontend") and env.get(b"SPARKWERX_GREETER_TRIAL") != record["id"].encode():
+                    continue
+                directory = os.fsdecode(env[b"XDG_RUNTIME_DIR"])
+                if not (re.fullmatch(r"/tmp/sparkwerx-greeter-[\w-]+", directory) or directory == f"/run/user/{uid}"):
+                    continue
+                info = self.path(directory).lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:
+                    continue
+                fds = self.socket_fds(proc)
+                if kind[1] == "noctalia-greeter":
+                    display = os.fsdecode(env[b"WAYLAND_DISPLAY"])
+                    if re.fullmatch(r"wayland-\d+", display):
+                        clients.setdefault((fields[1], directory + "/" + display), set()).update(fds)
+                else:
+                    for fd in fds.intersection(listeners):
+                        path = listeners[fd]
+                        if Path(path).parent == Path(directory):
+                            info = self.path(path).lstat()
+                            if stat.S_ISSOCK(info.st_mode) and info.st_uid == uid:
+                                servers[(proc.name, path)] = fds
+            except (OSError, KeyError, ValueError, IndexError):
+                continue  # The session or either process may be turning over.
+        candidates = clients.keys() & servers.keys()
+        if candidates:
+            for path, server, client in self.unix_connections():
+                for candidate in candidates:
+                    if path == candidate[1] and server in servers[candidate] and client in clients[candidate]:
+                        return True
+        return False
+
+    def trial_login(self):
+        # A confirmed login is a separate, stricter proof. Here we only protect
+        # a genuine trial user's session (including an inactive VT or logout).
+        rows = self.command("/usr/bin/loginctl", "list-sessions", "--no-legend", "--no-pager")
+        for row in rows.splitlines():
+            session = self.session(row.split()[0])
+            if (session.get("Seat") == "seat0" and session.get("Remote") == "no"
+                    and session.get("Service") == USER_PAM and session.get("VTNr") == "1"
+                    and session.get("Class") == "user" and session.get("Name") != USER
+                    and session.get("User", "").isdigit() and int(session["User"]) >= 1000):
+                return True
+        return False
 
     def desktops(self):
         menu = Path("/usr/share/wayland-sessions")
@@ -428,6 +516,10 @@ class Host:
         require(policy in ("true", "false", "unspecified"),
                 "inspect the effective GDM Wayland policy before switching login managers")
         return policy == "false"
+
+    def require_greeter_kms(self):
+        from .graphics import require_greeter_kms
+        require_greeter_kms(self.root)
 
     def visible_title(self, fields):
         if any(fields.get(key, "").strip().lower() in ("true", "yes", "1") for key in ("Hidden", "NoDisplay")):
@@ -528,22 +620,69 @@ class Host:
                 "the trial greetd unit is not active with GDM stopped")
         return greeter
 
+    def owned_unit(self):
+        service = self.unit(UNIT)
+        require(service.get("LoadState") == "not-found" or
+                (service.get("LoadState") == "loaded" and service.get("FragmentPath") == str(self.path(UNIT_PATH))
+                 and not service.get("DropInPaths")), "the managed greetd service is overridden")
+        return service.get("LoadState") == "loaded"
+
     def arm(self, record):
         self.command("/usr/bin/systemd-run", "--quiet", "--on-active=" + TIMEOUT,
                      "--timer-property=AccuracySec=1s", "--property=Restart=on-failure",
                      "--property=RestartSec=5s", "--unit=" + timer_name(record),
                      "/usr/bin/python3", "-I", "-B", str(WORKER), "_rollback", record["id"])
         require(self.timer_waiting(record), "the same-boot automatic GDM fallback could not be armed")
+        self.command("/usr/bin/systemd-run", "--quiet", "--collect", "--property=Type=exec",
+                     "--property=Restart=on-failure", "--property=RestartSec=2s", "--unit=" + watch_name(record),
+                     "/usr/bin/python3", "-I", "-B", str(WORKER), "_watch", record["id"])
+        require(self.unit(watch_name(record)).get("ActiveState") == "active", "the trial display guard could not be armed")
 
     def timer_waiting(self, record):
         timer = self.unit(timer_name(record) + ".timer")
         return timer.get("ActiveState") == "active" and timer.get("SubState") == "waiting"
 
-    def stop_guard(self, record, *, timer_worker=False):
+    def stop_guard(self, record, *, worker=None):
         stem = timer_name(record)
         self.systemctl("stop", stem + ".timer", check=False)
-        if not timer_worker:
+        if worker != "deadline":
             self.systemctl("stop", stem + ".service", check=False)
+        if record.get("watchFrontend") and worker != "watch":
+            self.systemctl("stop", watch_name(record), check=False)
+
+    def trial_display(self, record):
+        service = self.unit(UNIT)
+        running = (service.get("ActiveState") == "active" and service.get("FragmentPath") == str(self.path(UNIT_PATH))
+                   and not service.get("DropInPaths"))
+        if running and self.frontend_ready(record):
+            return "frontend"
+        if self.trial_login():
+            return "login"
+        return "starting" if running else "down"
+
+    def watch(self, identifier):
+        # Independent of greetd's start/stop transaction. Never hold the shared
+        # lock while polling or request a blocking stop of our own systemd unit.
+        last_usable = time.monotonic()
+        while True:
+            record = self.record()
+            if not record or record["id"] != identifier or record["phase"] == "confirmed" or record["boot"] != self.boot():
+                return
+            # A previous restore can have committed its intent before a failed
+            # GDM start. The same guard can finish it after systemd's retry.
+            display = self.trial_display(record) if record["phase"] == "trial" else "rollback"
+            if display in ("frontend", "login"):
+                last_usable = time.monotonic()
+            elif display == "rollback" or time.monotonic() - last_usable >= (FRONTEND_TIMEOUT if display == "starting" else DAEMON_LOSS_GRACE):
+                try:
+                    with host_lock(self.path(LOCK)):
+                        if self.record() == record and (display == "rollback" or self.trial_display(record) == display):
+                            self.restore(record, worker="watch")
+                            return
+                except RuntimeError as error:
+                    if not isinstance(error.__cause__, BlockingIOError):
+                        raise
+            time.sleep(1)
 
     def apply(self, bundle, *, console_ready):
         require(console_ready is True, "an independent root-capable console is required")
@@ -551,6 +690,8 @@ class Host:
         factory, gdm = self.vendor()
         self.idle()
         self.settled_registration()
+        self.require_greeter_kms()
+        self.unix_connections()
         wayland, xorg_finding = self.desktops()
         require_xorg = self.gdm_requires_xorg()
         require(not require_xorg or xorg_finding is None,
@@ -562,10 +703,12 @@ class Host:
         require(native.get("LoadState") == "not-found" or native.get("ActiveState") == "inactive"
                 and native.get("Job") in (None, "", "0"), "another greetd service is active or queued")
         greeter, files = self.package(bundle)
-        files[CONFIG], files[UNIT_PATH] = generate(bundle, greeter, gdm)
+        identifier = secrets.token_hex(16)
+        files[CONFIG], files[UNIT_PATH] = generate(bundle, greeter, gdm, identifier)
         files[WORKER] = worker_payload()
-        record = {"schema": 1, "id": secrets.token_hex(16), "phase": "trial", "boot": self.boot(),
+        record = {"schema": 1, "id": identifier, "phase": "trial", "boot": self.boot(),
                   "factory": factory, "bundle": bundle, "startTicks": self.clock_ticks(), "requireXorg": require_xorg,
+                  "watchFrontend": True,
                   "files": {str(path): digest(content) for path, content in files.items()}}
         self.save(record)
         try:
@@ -581,11 +724,26 @@ class Host:
             require(self.vendor()[0] == factory, "the factory display-manager selector changed during preparation")
             require(self.gdm_requires_xorg() == require_xorg, "GDM's Wayland policy changed during preparation")
             self.idle()
+            self.require_greeter_kms()
             self.systemctl("start", UNIT)
-            self.runtime(record)
+            deadline = time.monotonic() + FRONTEND_TIMEOUT
+            while True:
+                self.runtime(record)
+                if self.frontend_ready(record):
+                    display = "frontend"
+                    break
+                if self.trial_login():
+                    # A very quick sign-in can supersede the greeter between
+                    # samples. Preserve its session and require the usual proof.
+                    display = "login"
+                    break
+                require(time.monotonic() < deadline, "the Noctalia frontend and its Wayland listener did not become ready")
+                time.sleep(0.5)
+            require(self.trial_guards(record), "the trial recovery guards are unavailable")
         except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
             self.restore(record)
             raise
+        return display
 
     def confirm(self, identifier, *, desktop_visible):
         require(desktop_visible is True, "confirm that the selected desktop is visible on the physical monitor")
@@ -593,7 +751,7 @@ class Host:
         require(record and record["phase"] == "trial" and self.boot() == record["boot"],
                 "a trial from the current boot is required before confirmation")
         self.surfaces(record)
-        require(self.link(SELECTOR) == record["factory"] and self.timer_waiting(record),
+        require(self.link(SELECTOR) == record["factory"] and self.trial_guards(record),
                 "the original boot selector and armed timer must remain in place until confirmation")
         require(all(self.regular(path) is not None for path in MANAGED) and self.link(GCREL) == record["bundle"],
                 "the greeter trial assets are incomplete")
@@ -602,7 +760,7 @@ class Host:
         require_xorg = record.get("requireXorg", False) or self.gdm_requires_xorg()
         require(not require_xorg or self.proved_native_xorg(proof),
                 f"confirm from a visible {XORG_NAME} login to retain a greeter on this GDM policy")
-        require(self.timer_waiting(record), "the trial timer elapsed during verification")
+        require(self.trial_guards(record), "a trial recovery guard became unavailable during verification")
         # Record the accepted physical proof before publishing the boot alias.
         # A power cut before either write still boots GDM or a proven greeter.
         record = dict(record, phase="confirmed", proof=proof, requireXorg=require_xorg)
@@ -617,21 +775,30 @@ class Host:
             raise
         self.stop_guard(record)
 
-    def restore(self, record, *, timer_worker=False):
+    def trial_guards(self, record):
+        return self.timer_waiting(record) and (not record.get("watchFrontend")
+                                               or self.unit(watch_name(record)).get("ActiveState") == "active")
+
+    def restore(self, record, *, worker=None):
         self.surfaces(record)
+        require(self.regular(NATIVE_SELECTOR) == (GDM_EXEC + "\n").encode(),
+                "the Ubuntu display-manager selection changed externally")
+        name = GDM_LINK.fullmatch(record["factory"])[1]
+        require(self.same_gdm(record["factory"], self.unit(name).get("FragmentPath")),
+                "the factory display-manager service was replaced")
+        native = self.unit("greetd.service")
+        require(native.get("LoadState") == "not-found" or native.get("ActiveState") == "inactive"
+                and native.get("Job") in (None, "", "0"), "another greetd service is active or queued")
+        self.owned_unit()
         self.save(dict(record, phase="rollback"))
         if self.link(SELECTOR) == UNIT:
             atomic(self.path(SELECTOR), target=record["factory"])
         self.systemctl("daemon-reload")
-        service = self.unit(UNIT)
-        if service.get("LoadState") == "loaded":
-            require(service.get("FragmentPath") == str(self.path(UNIT_PATH)) and not service.get("DropInPaths"),
-                    "the managed greetd service is overridden")
+        if self.owned_unit():
             self.systemctl("stop", UNIT)
-        name = GDM_LINK.fullmatch(record["factory"])[1]
         self.systemctl("start", name)
         self.vendor()
-        self.stop_guard(record, timer_worker=timer_worker)
+        self.stop_guard(record, worker=worker)
         for path in MANAGED:
             remove(self.path(path))
         remove(self.path(GCREL))
@@ -650,9 +817,14 @@ class Host:
             proof = record["proof"]
             print(f"Noctalia Greeter is active and selected for boot after a verified seat0 VT1 {proof['type']} login."
                   f" The operator confirmed the visible {proof['compositor']} desktop.")
-        elif (record["phase"] == "trial" and self.boot() == record["boot"] and self.timer_waiting(record)):
-            self.runtime(record)
-            print("Noctalia Greeter trial active. Ubuntu GDM remains selected for reboot.")
+        elif record["phase"] == "trial" and self.boot() == record["boot"] and self.trial_guards(record):
+            display = self.trial_display(record)
+            if display == "frontend":
+                print("Noctalia Greeter trial active. Ubuntu GDM remains selected for reboot.")
+            elif display == "login":
+                print("An authenticated trial session is open. Ubuntu GDM remains selected for reboot.")
+            else:
+                print("Trial display unavailable. Automatic Ubuntu GDM recovery is pending.")
         else:
             if self.boot() != record["boot"] and self.same_gdm(self.link(SELECTOR), record["factory"]):
                 self.vendor()
@@ -671,13 +843,17 @@ def main(argv=None, host=None):
     args = list(sys.argv[1:] if argv is None else argv)
     host = Host() if host is None else host
     try:
+        if len(args) == 2 and args[0] == "_watch" and hex_id(args[1], 32):
+            require(os.geteuid() == host.owner, "greeter recovery needs root")
+            host.watch(args[1])
+            return 0
         if len(args) == 2 and args[0] == "_rollback" and hex_id(args[1], 32):
             require(os.geteuid() == host.owner, "greeter recovery needs root")
             with host_lock(host.path(LOCK)):
                 record = host.record()
                 if record and record["id"] == args[1]:
                     if record["phase"] != "confirmed" or host.same_gdm(host.link(SELECTOR), record["factory"]):
-                        host.restore(record, timer_worker=True)
+                        host.restore(record, worker="deadline")
             return 0
         parser = argparse.ArgumentParser(prog="sparkwerx sessions greeter", description=__doc__)
         actions = parser.add_subparsers(dest="action")
@@ -710,16 +886,23 @@ def main(argv=None, host=None):
                 require(xorg_finding is None, "keep vendor GDM until its direct Xorg prerequisites are available")
             else:
                 require(wayland or xorg_finding is None, "no usable stock Ubuntu GNOME entry was found. Keep vendor GDM.")
+            host.require_greeter_kms()
+            host.unix_connections()
             print("The trial needs an independent root-capable console, logged-out desktops and an active seat0 display."
                   " GDM remains the boot default until a physical greetd login is verified.")
             print("The ten-minute trial fallback can end a desktop started during the trial."
-                  " Rollback restores GDM and retains the locked greeter account and its appearance state.")
+                  " An independent guard also restores GDM when the trial loses its login display."
+                  " Rollback retains the locked greeter account and its appearance state.")
         else:
             require(os.geteuid() == host.owner, "the greeter change requires root on Ubuntu")
             with host_lock(host.path(LOCK)):
                 if options.action == "apply":
-                    host.apply(options.bundle, console_ready=options.console_ready)
-                    print("Trial active. Sign in at the physical console, then confirm the visible desktop with its logind session ID.")
+                    display = host.apply(options.bundle, console_ready=options.console_ready)
+                    if display == "frontend":
+                        print("Trial active. Noctalia's frontend is connected to its Wayland compositor. Sign in at the physical console.")
+                    else:
+                        print("An authenticated trial session started during greeter startup.")
+                    print("Confirm the visible desktop with its logind session ID.")
                 elif options.action == "confirm":
                     host.confirm(options.session_id, desktop_visible=options.desktop_visible)
                     print("Authenticated physical login verified. Noctalia Greeter is selected for boot.")

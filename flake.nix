@@ -63,6 +63,7 @@
         local-sessions = localSessions;
         session-greeter = localSessions.greeterBundle;
         firmware = userPackages.callPackage ./nix/firmware { operator = operatorFor "aarch64-linux"; };
+        sudo-policy = userPackages.callPackage ./nix/sudo-policy { };
         user-environment = (mkUserEnvironment { }).package;
       });
 
@@ -88,6 +89,7 @@
             cp ${./bootstrap/tailscaled.service} bootstrap/tailscaled.service
             ${operatorFor system}/bin/sparkwerx onboard --help > /dev/null
             ${pkgs.python3}/bin/python3 -B -m unittest discover -s tests
+            ${pkgs.python3}/bin/python3 -B -m unittest discover -s ${./sudo_policy} -p test_policy.py
             touch "$out"
           '';
         } // lib.optionalAttrs (system == "aarch64-linux") {

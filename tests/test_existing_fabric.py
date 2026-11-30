@@ -43,7 +43,7 @@ class ExistingFabricTests(unittest.TestCase):
         self.nodes = nodes()
         self.rows = [node["interfaces"] for node in self.nodes]
         self.gids = {peer: str(index) * 64 for index, peer in enumerate(PEERS)}
-        self.survey = Mock(side_effect=lambda peers, _paths: [self.gids[peer] for peer in peers])
+        self.survey = Mock(side_effect=lambda peers, _paths, _selections: [self.gids[peer] for peer in peers])
         self.results = [
             {"rank": index, "gpu": n["gpu_digest"], "verified_elements": 10, "bytes": 40, "iterations": 2,
              "transport": "NET/IB", "roce_tx_rx_bytes": {"roce0": [64, 64], "roce1": [64, 64]},
@@ -116,6 +116,10 @@ class ExistingFabricTests(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertIn("Configuration plan: no-change", report)
                 self.assertIn("record for this boot and setup: absent", report)
+                reason = ("The live RoCE GID tables could not be verified" if unavailable
+                          else "The eligible RoCE GIDs differ from the saved receipt on destination 2")
+                self.assertIn(reason, report)
+                self.assertNotIn(self.gids[PEERS[1]], report)
                 self.assertEqual(receipt.read_bytes(), original)
         self.qualify.assert_called_once()
 
