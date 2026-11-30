@@ -375,21 +375,40 @@ class Host:
         return result
 
     def process_sockets(self, process, listeners):
-        paths = []
+        return [listeners[fd] for fd in self.socket_fds(process) if fd in listeners]
+
+    def socket_fds(self, process):
+        sockets = set()
         for entry in (process / "fd").iterdir():
             try:
-                socket = listeners.get(os.readlink(entry))
+                target = os.readlink(entry)
             except FileNotFoundError:
                 continue
-            if socket:
-                paths.append(socket)
-        return paths
+            if target.startswith("socket:["):
+                sockets.add(target)
+        return sockets
+
+    def unix_connections(self):
+        # Linux iproute2's UNIX diagnostic records identify both peer inodes.
+        # The server's accepted stream has the listener's pathname, while the
+        # client end usually has no pathname, even for a connected client.
+        try:
+            rows = self.command("/usr/bin/ss", "-xnH").splitlines()
+        except FileNotFoundError:
+            raise GreeterError("Ubuntu iproute2's ss is required to verify the greeter display connection") from None
+        connections = []
+        for row in rows:
+            fields = row.split()
+            if len(fields) == 8 and fields[:2] == ["u_str", "ESTAB"]:
+                path, local, remote = fields[4], fields[5], fields[7]
+                connections.append((path, f"socket:[{local}]", f"socket:[{remote}]"))
+        return connections
 
     def frontend_ready(self, record):
         """Match the packaged compositor's listener to its own fresh greeter client."""
         uid = pwd.getpwnam(USER).pw_uid
         listeners = self.listeners()
-        clients, servers = set(), set()
+        clients, servers = {}, {}
         for proc in self.path("/proc").iterdir():
             if not proc.name.isdigit():
                 continue
@@ -410,19 +429,27 @@ class Host:
                 info = self.path(directory).lstat()
                 if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:
                     continue
+                fds = self.socket_fds(proc)
                 if kind[1] == "noctalia-greeter":
                     display = os.fsdecode(env[b"WAYLAND_DISPLAY"])
                     if re.fullmatch(r"wayland-\d+", display):
-                        clients.add((fields[1], directory + "/" + display))
+                        clients.setdefault((fields[1], directory + "/" + display), set()).update(fds)
                 else:
-                    for path in self.process_sockets(proc, listeners):
+                    for fd in fds.intersection(listeners):
+                        path = listeners[fd]
                         if Path(path).parent == Path(directory):
                             info = self.path(path).lstat()
                             if stat.S_ISSOCK(info.st_mode) and info.st_uid == uid:
-                                servers.add((proc.name, path))
+                                servers[(proc.name, path)] = fds
             except (OSError, KeyError, ValueError, IndexError):
                 continue  # The session or either process may be turning over.
-        return bool(clients & servers)
+        candidates = clients.keys() & servers.keys()
+        if candidates:
+            for path, server, client in self.unix_connections():
+                for candidate in candidates:
+                    if path == candidate[1] and server in servers[candidate] and client in clients[candidate]:
+                        return True
+        return False
 
     def trial_login(self):
         # A confirmed login is a separate, stricter proof. Here we only protect
@@ -664,6 +691,7 @@ class Host:
         self.idle()
         self.settled_registration()
         self.require_greeter_kms()
+        self.unix_connections()
         wayland, xorg_finding = self.desktops()
         require_xorg = self.gdm_requires_xorg()
         require(not require_xorg or xorg_finding is None,
@@ -859,6 +887,7 @@ def main(argv=None, host=None):
             else:
                 require(wayland or xorg_finding is None, "no usable stock Ubuntu GNOME entry was found. Keep vendor GDM.")
             host.require_greeter_kms()
+            host.unix_connections()
             print("The trial needs an independent root-capable console, logged-out desktops and an active seat0 display."
                   " GDM remains the boot default until a physical greetd login is verified.")
             print("The ten-minute trial fallback can end a desktop started during the trial."
@@ -870,7 +899,7 @@ def main(argv=None, host=None):
                 if options.action == "apply":
                     display = host.apply(options.bundle, console_ready=options.console_ready)
                     if display == "frontend":
-                        print("Trial active. Noctalia's frontend and Wayland listener were verified. Sign in at the physical console.")
+                        print("Trial active. Noctalia's frontend is connected to its Wayland compositor. Sign in at the physical console.")
                     else:
                         print("An authenticated trial session started during greeter startup.")
                     print("Confirm the visible desktop with its logind session ID.")

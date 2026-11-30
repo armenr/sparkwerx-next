@@ -138,6 +138,8 @@ class Fixture(greeter.Host):
                 "ActiveState": "active" if name in self.running else "inactive"}
 
     def command(self, program, *args, check=True):
+        if program == "/usr/bin/ss" and args == ("-xnH",):
+            return ""
         if program == "/usr/bin/loginctl" and args == ("list-sessions", "--no-legend", "--no-pager"):
             return "c5 1000 operator" if self.active_login else ""
         if program == "/lib/ld-linux-aarch64.so.1":
@@ -355,6 +357,19 @@ class GreeterTest(unittest.TestCase):
         self.assertEqual(self.host.record()["phase"], "trial")
         self.assertEqual(self.host.link(greeter.SELECTOR), FACTORY)
 
+    def test_missing_socket_inspection_keeps_gdm_running(self):
+        command = self.host.command
+        def no_ss(program, *args, **kwargs):
+            if program == "/usr/bin/ss":
+                raise FileNotFoundError
+            return command(program, *args, **kwargs)
+        with patch.object(self.host, "command", side_effect=no_ss):
+            code, _, error = self.main("apply", "--bundle", BUNDLE, "--console-ready")
+        self.assertEqual(code, 1)
+        self.assertIn("iproute2", error)
+        self.assertNotIn(("start", greeter.UNIT), self.host.events)
+        self.assert_restored()
+
     def test_kms_refusal_precedes_seat_switch_including_a_changed_second_observation(self):
         for action, checks in (("plan", [False]), ("apply", [False]), ("apply", [True, False])):
             with self.subTest(action=action, checks=checks):
@@ -475,6 +490,8 @@ class GreeterTest(unittest.TestCase):
             (proc / "environ").write_bytes(f"XDG_RUNTIME_DIR={directory}\0WAYLAND_DISPLAY=wayland-7\0"
                                            f"SPARKWERX_GREETER_TRIAL={token}\0".encode())
         (compositor / "fd/6").symlink_to("socket:[73]")
+        (compositor / "fd/7").symlink_to("socket:[74]")
+        (frontend / "fd/8").symlink_to("socket:[75]")
         listeners = self.host.path("/proc/net/unix")
         listeners.parent.mkdir()
         listeners.write_text(f"header\n0: 00000002 00000000 00010000 0001 01 73 {directory}/wayland-7\n")
@@ -483,8 +500,15 @@ class GreeterTest(unittest.TestCase):
         lstat = Path.lstat
         def socket_stat(path):
             return SimpleNamespace(st_mode=stat.S_IFSOCK, st_uid=uid) if path == runtime / "wayland-7" else lstat(path)
-        with patch.object(greeter.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=uid)), patch.object(Path, "lstat", socket_stat):
+        connection = f"u_str ESTAB 0 0 {directory}/wayland-7 74 * 75"
+        with patch.object(greeter.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=uid)), \
+                patch.object(Path, "lstat", socket_stat), patch.object(host, "command", return_value=connection) as inspect:
             self.assertTrue(host.frontend_ready(record))
+            inspect.assert_called_with("/usr/bin/ss", "-xnH")
+            for wrong in ("", connection.replace("74", "76"), connection.replace("75", "77")):
+                inspect.return_value = wrong
+                self.assertFalse(host.frontend_ready(record))
+            inspect.return_value = connection
             self.assertFalse(host.frontend_ready(dict(record, startTicks=121)))
             self.assertFalse(host.frontend_ready(dict(record, id="b" * 32)))
             for file, old, new in (("stat", b"S 214 ", b"S 404 "), ("environ", b"wayland-7", b"wayland-0"),
