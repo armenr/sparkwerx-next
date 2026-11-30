@@ -4,11 +4,12 @@ Sunshine captures the GB10’s connected display and Moonlight shows it on the c
 
 ## Build and check the host
 
-Build on ARM64 Linux with the selected checkout. Keep the output link for as long as the service uses it.
+Build the opt-in controller on ARM64 Linux with the selected checkout. It includes the attached-display Sunshine package. Save its immutable launcher path for the commands below.
 
 ```sh
-sunshine_root=$(nix build .#sunshine-attached --out-link result-sunshine-attached --print-out-paths)
-"$sunshine_root/bin/sunshine" --version
+seat_root=$(nix build .#sunshine-seat --out-link result-sunshine-seat --print-out-paths)
+controller="$seat_root/bin/sparkwerx-sunshine-seat"
+"$controller" status
 loginctl show-seat seat0 --property=ActiveSession
 sudo cat /sys/module/nvidia_drm/parameters/modeset
 tailscale ip -4
@@ -18,15 +19,24 @@ Expect an enrolled Tailscale IPv4 address and an active connected display. Check
 
 On the pilot the factory GDM Xorg greeter reported 3840×1080 at 120 Hz while its DRM framebuffer was off, even with NVIDIA modesetting `Y`. The interim server passed its HEVC encoder probe. The Mac paired, negotiated HEVC and received Opus audio, then timed out before sustained live video. The first video read stalled. Xorg logged a failed NVIDIA push-buffer allocation and aborted. The kernel reported that it was waiting for GPU progress, and the X display stopped answering ordinary clients. GDM video and input still require a live test. [Attached-desktop delivery #16](https://github.com/armenr/sparkwerx-next/issues/16)
 
-Use `result-sunshine-attached/bin/sunshine` with a dedicated configuration file. The service must follow the active seat when its owning account or session type changes at login and logout. An authorized X11 capture uses that account’s `DISPLAY` and `XAUTHORITY`. KMS capture needs access to the selected DRM card and render node, NVIDIA GPU and UVM devices, and the `CAP_SYS_ADMIN` capability. Scope device access and capabilities to the selected backend. The upstream keyboard and mouse backend opens `/dev/uinput` read/write, using separate relative and absolute pointing devices. If it cannot open the devices, it tries XTEST on an authorized X server. Gamepads can stay disabled. Independently verify pointer and keyboard at the greeter and after login.
+The controller follows the active GDM greeter or logged-in GNOME desktop on physical `seat0`. An authorized X11 capture uses the session owner’s `DISPLAY` and `XAUTHORITY`. Wayland capture uses the selected DRM card and render node, NVIDIA GPU and UVM devices, and the `CAP_SYS_ADMIN` capability. The controller scopes capture permissions to the service. The upstream keyboard and mouse backend opens `/dev/uinput` read/write, using separate relative and absolute pointing devices. If it cannot open the devices, it tries XTEST on an authorized X server. Independently verify pointer and keyboard at the greeter and after login.
 
-For the Nix executable, expose `libcuda.so.1` and `libnvidia-encode.so.1` from the running factory driver in the service’s private graphics library directory. Use the matching NVIDIA EGL/GBM libraries and pinned Nix GBM/DRM libraries from the session bridge. A host-wide `LD_LIBRARY_PATH` changes the libraries used by unrelated software. Keep the service’s config, pairing state, certificate and key in a private directory writable by its service account. The service can start and stop independently of the factory display manager.
+The controller exposes `libcuda.so.1` and `libnvidia-encode.so.1` from the running factory driver in the service’s graphics library directory. It uses the matching NVIDIA EGL/GBM libraries and pinned Nix libraries from the session bridge.
 
 ## Configure the attached stream
 
-For an Xorg greeter trial, select `capture = x11` and check that a fresh X client can query the display using the active greeter account’s authority. If Xorg exits or loses its listening socket, recover the physical greeter before retrying. The CUDA build also includes `capture = nvfbc` for a driver-supported X screen or output. It loads the factory driver’s matching `libnvidia-fbc.so.1` at runtime. Verify capture on the actual GPU and driver. For Wayland, use `capture = kms` only when the active seat exposes a readable framebuffer. [Pinned X11 backend](https://github.com/SunshineStream/Sunshine/blob/63d35f702ee9e362e43263742981836ec0710384/src/platform/linux/x11grab.cpp) · [Pinned NvFBC backend](https://github.com/SunshineStream/Sunshine/blob/63d35f702ee9e362e43263742981836ec0710384/src/platform/linux/cuda.cpp)
+Read the plan on the host. Administrative read access can be needed to inspect the active greeter’s private Xauthority. If the interim `sparkwerx-sunshine.service` exists, its owner must stop and disable it before adoption. This interrupts the interim stream, so keep an independent administrative connection. On first apply the controller can import its certificate, private key, pairing and admin state. The original files stay in place. New installations create a dedicated identity. Keep that state private.
 
-Set `encoder = nvenc`, `address_family = ipv4`, `upnp = disabled`, `origin_web_ui_allowed = pc`, `wan_encryption_mode = 2` and `lan_encryption_mode = 2`. Set `bind_address` to the literal address printed by `tailscale ip -4`. For multiple displays, set `output_name` to the attached output identified by the selected backend. Keep desktop mode changes disabled with `dd_configuration_option = disabled`. Offer a **Desktop** application with no launch command. Use `keyboard = enabled`, `mouse = enabled` and `controller = disabled` for desktop control.
+```sh
+sudo "$controller" plan
+sudo "$controller" apply
+"$controller" status
+journalctl -u sparkwerx-sunshine-seat.service -u sparkwerx-sunshine-capture.service -b
+```
+
+The default Xorg backend is `x11`. Check that a fresh X client can query the display using the active greeter account’s authority. If Xorg exits or loses its listening socket, recover the physical greeter before retrying. For a driver-supported X screen or output, select the alternative with `sudo "$controller" apply --x11-backend nvfbc`. It loads the factory driver’s matching `libnvidia-fbc.so.1` at runtime. Verify capture on the actual GPU and driver. The Wayland path uses KMS when the active seat exposes a readable framebuffer. [Pinned X11 backend](https://github.com/SunshineStream/Sunshine/blob/63d35f702ee9e362e43263742981836ec0710384/src/platform/linux/x11grab.cpp) · [Pinned NvFBC backend](https://github.com/SunshineStream/Sunshine/blob/63d35f702ee9e362e43263742981836ec0710384/src/platform/linux/cuda.cpp)
+
+The controller configures NVENC, the enrolled Tailscale IPv4 address, mandatory stream encryption and a **Desktop** application with keyboard and mouse. UPnP, gamepads and automatic desktop mode changes are disabled.
 
 Start the attached-seat service and inspect its journal. Verify the capture backend, output and NVENC selection and check its listeners. With default ports, the GameStream HTTP endpoint listens on the selected Tailscale IPv4 at TCP 47989 and the administration UI listens on `127.0.0.1` at TCP 47990. The attached package passed an ARM64 socket test that also checked the admin port refused connections at the stream address. Require a tailnet policy permitting only the intended client identities to reach the stream. Pair from the client through a separate SSH tunnel to the pilot’s administration UI. `SPARK_LOGIN` is the verified ordinary account and assigned Tailscale DNS name.
 
@@ -42,7 +52,12 @@ On an M1 Max Mac, select HEVC and hardware decoding in Moonlight. Match the clie
 
 Verify a changing picture at GDM, pointer movement and a nonsecret keystroke. Complete login privately. Open a window in the existing physical desktop and confirm it appears on both displays. Disconnect and reconnect Moonlight, check fresh frames and input, then log out and confirm that the remote stream returns to the attached greeter. If capture stops across a display-mode or login transition, record which step failed and whether the stream service required a restart. Keep an independent administrative connection during the test.
 
-To end a trial, disconnect Moonlight, close the SSH tunnel and stop only the attached Sunshine service. If it was enabled for this trial, disable it. Remove any device grants or network rules introduced for that service. Verify its listeners have closed and the local display manager and ordinary login still work. Remove a client through Sunshine’s pairing page before shutdown if its access should be revoked. Retain pairing state for an intended reconnect, or explicitly remove this service’s private state when retiring it.
+To retire the controller, remove the client through Sunshine’s pairing page first if its access should be revoked. Disconnect Moonlight, close the SSH tunnel and run the packaged rollback. It stops capture, removes the managed service and package pin, and restores its input ACL. It retains private pairing state for a later rollout. Verify the listeners have closed and ordinary local login still works.
+
+```sh
+sudo "$controller" rollback
+"$controller" status
+```
 
 ## Source and patch checks
 

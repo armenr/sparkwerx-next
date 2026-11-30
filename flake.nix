@@ -62,6 +62,9 @@
         desktop-policy = desktops.chatgpt.policyManager;
         local-sessions = localSessions;
         sunshine-attached = gpuPackages.callPackage ./nix/remote-desktop { };
+        sunshine-seat = gpuPackages.callPackage ./nix/remote-desktop/service.nix {
+          sunshineAttached = self.packages.aarch64-linux.sunshine-attached;
+        };
         session-greeter = localSessions.greeterBundle;
         firmware = userPackages.callPackage ./nix/firmware { operator = operatorFor "aarch64-linux"; };
         sudo-policy = userPackages.callPackage ./nix/sudo-policy { };
@@ -85,6 +88,7 @@
             cd app
             chmod u+w .
             cp -R ${./tests} tests
+            cp -R ${./streaming} streaming
             chmod u+w bootstrap
             cp ${./bootstrap/package.py} bootstrap/package.py
             cp ${./bootstrap/tailscaled.service} bootstrap/tailscaled.service
