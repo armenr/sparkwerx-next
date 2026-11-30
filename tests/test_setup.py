@@ -810,6 +810,138 @@ class SetupTests(unittest.TestCase):
         code, output = self.assisted("plan")
         self.assertEqual(code, 0, output)
         self.assertIn("join plan: changes", output.lower())
+        self.assertIn("The saved setup fingerprint differs", output)
+
+    def test_join_plan_identifies_transient_gid_change_from_either_controller(self):
+        self.ready_cluster_pair()
+        saved = snapshot(self.root)
+        gid = self.gids[JOIN]
+        self.gids[JOIN] = "a" * 64
+        self.assertIn("GIDs differ from the saved receipt on destination 2", self.assert_pair_plan("changes"))
+        self.local = JOIN
+        code, output = self.run_cli("setup", "--plan", "--cluster-only")
+        self.assertEqual(code, 0, output)
+        self.assertIn("GIDs differ from the saved receipt on the local Spark", output)
+        self.gids[JOIN] = gid
+        self.assert_pair_plan("no-change")
+        self.assertEqual(saved, snapshot(self.root))
+
+    def test_generic_onboarding_from_a_member_preserves_accepted_pair_on_both_nodes(self):
+        self.stage_assisted_join()
+        code, output = self.assisted("apply")
+        self.assertEqual(code, 0, output)
+        accepted = {p: snapshot(self.homes[p] / "state/sparkwerx/fabric") for p in (FIRST, JOIN)}
+        states = {p: self.state(p) for p in (FIRST, JOIN)}
+        for controller in (JOIN, FIRST):
+            with self.subTest(controller=controller):
+                self.local = controller
+                before = snapshot(self.root)
+                code, output = self.run_cli("onboard", "--plan", FIRST, JOIN)
+                self.assertEqual(code, 0, output)
+                self.assertIn("record for this boot and setup: present", output)
+                self.assertEqual(snapshot(self.root), before)
+                code, output = self.run_cli("onboard", "--apply", JOIN, FIRST)
+                self.assertEqual(code, 0, output)
+                code, output = self.run_cli("onboard", "--plan", FIRST, JOIN)
+                self.assertEqual(code, 0, output)
+                self.assertIn("record for this boot and setup: present", output)
+                self.assert_pair_plan("no-change")
+                for p in (FIRST, JOIN):
+                    self.assertEqual(snapshot(self.homes[p] / "state/sparkwerx/fabric"), accepted[p])
+                    self.assertEqual(self.state(p), states[p])
+
+    def test_member_refresh_while_generic_qualification_publishes(self):
+        from lib.fabric_profile import evidence_path
+        self.stage_assisted_join()
+        self.assertEqual(self.assisted("apply")[0], 0)
+        old_proof = self.state(FIRST)["proof"]
+        self.local = FIRST
+        with patch.dict(os.environ, self.env(FIRST)):
+            operator = evidence_path([self.facts[FIRST], self.facts[JOIN]], 0)
+        replace = os.replace
+        published = []
+
+        def finish_member_refresh(source, destination):
+            if destination == operator and self.local == FIRST:
+                # The controller has already calculated its receipt and chosen
+                # its destination when a second controller refreshes both roles.
+                code, output = self.assisted("apply")
+                self.assertEqual(code, 0, output)
+                published.append(self.state(FIRST)["proof"])
+                self.local = FIRST
+            replace(source, destination)
+
+        with patch("os.replace", side_effect=finish_member_refresh):
+            code, output = self.run_cli("onboard", "--apply", JOIN, FIRST)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(published, [self.state(JOIN)["proof"]])
+        self.assertNotEqual(published[0], old_proof)
+        self.assert_pair_plan("no-change")
+
+    def test_member_controller_interrupted_before_and_between_role_commits(self):
+        self.stage_assisted_join()
+        self.assertEqual(self.assisted("apply")[0], 0)
+        previous = self.state(FIRST)["proof"]
+        for interrupted, expected in ((FIRST, "no-change"), (JOIN, "changes")):
+            self.local = FIRST
+            self.fail_accept = interrupted
+            code, output = self.run_cli("cluster", "join", "--apply", FIRST, JOIN)
+            self.assertNotEqual(code, 0, output)
+            self.assertEqual(self.state(JOIN)["proof"], previous)
+            self.assertEqual(self.state(FIRST)["proof"] == previous, interrupted == FIRST)
+            code, output = self.run_cli("onboard", "--apply", FIRST, JOIN)
+            self.assertEqual(code, 0, output)
+            self.assert_pair_plan(expected)
+        self.fail_accept = None
+        code, output = self.assisted("apply")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.state(FIRST)["proof"], self.state(JOIN)["proof"])
+        self.assert_pair_plan("no-change")
+
+    def test_legacy_operator_plan_and_authoritative_receipts(self):
+        from lib.fabric_profile import evidence_path, member_evidence_path
+        self.stage_assisted_join()
+        self.assertEqual(self.assisted("apply")[0], 0)
+        nodes = [self.facts[FIRST], self.facts[JOIN]]
+        with patch.dict(os.environ, self.env(FLEET)):
+            operator = evidence_path(nodes, 0)
+            legacy = member_evidence_path(nodes, 0)
+        # Simulate a pre-upgrade workstation with exactly one old-format receipt.
+        legacy.parent.mkdir()
+        operator.rename(legacy)
+        operator.parent.rmdir()
+        before = snapshot(self.root)
+        code, output = self.run_cli("onboard", "--plan", JOIN, FIRST)
+        self.assertEqual(code, 0, output)
+        self.assertIn("record for this boot and setup: present", output)
+        self.assertEqual(snapshot(self.root), before)
+        role_proof = self.state(FIRST)["proof"]
+        operator.parent.mkdir()
+        for invalid in ("null", "{", json.dumps(dict(json.loads(legacy.read_bytes()), fingerprint="0" * 64))):
+            operator.write_text(invalid)
+            before = snapshot(self.root)
+            code, output = self.run_cli("onboard", "--plan", FIRST, JOIN)
+            self.assertEqual(code, 0, output)
+            self.assertIn("record for this boot and setup: absent", output)
+            self.assertEqual(snapshot(self.root), before)
+            self.assert_pair_plan("no-change")
+            self.assertEqual(self.state(FIRST)["proof"], role_proof)
+        operator.unlink()
+        operator.symlink_to("unavailable-receipt")
+        code, output = self.run_cli("onboard", "--plan", FIRST, JOIN)
+        self.assertEqual(code, 0, output)
+        self.assertIn("record for this boot and setup: absent", output)
+        self.assertTrue(operator.is_symlink())
+        # A current controller receipt cannot authorize a corrupt role receipt.
+        self.local = FIRST
+        code, output = self.run_cli("onboard", "--apply", FIRST, JOIN)
+        self.assertEqual(code, 0, output)
+        with patch.dict(os.environ, self.env(FIRST)):
+            member_evidence_path(nodes, 0).write_text("{")
+        self.assert_pair_plan("changes")
+        code, output = self.assisted("apply")
+        self.assertEqual(code, 0, output)
+        self.assert_pair_plan("no-change")
 
     def test_recovered_first_rejoins_survivor_at_recorded_scope(self):
         scope = ("--cluster-only", "--runtime-bundle", str(self.package))

@@ -8,15 +8,27 @@ from pathlib import Path
 import re
 import tempfile
 
+from .transport import LOCAL
+
 
 def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def evidence_path(nodes, port):
+def _pair_receipt_path(nodes, port, namespace):
     directory = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     pair = sorted(node["gpu_digest"] for node in nodes)
-    return directory / "sparkwerx" / "fabric" / (_digest([pair, port]) + ".json")
+    return directory / "sparkwerx" / namespace / (_digest([pair, port]) + ".json")
+
+
+def member_evidence_path(nodes, port):
+    # Existing roles pin the digest of the receipt at this original location.
+    return _pair_receipt_path(nodes, port, "fabric")
+
+
+def evidence_path(nodes, port):
+    """The controller's most recent qualification of this pair and socket."""
+    return _pair_receipt_path(nodes, port, "operator-fabric")
 
 
 def fingerprint(nodes, endpoints, port):
@@ -37,21 +49,51 @@ def fingerprint(nodes, endpoints, port):
     return _digest([implementation, port, observations])
 
 
-def prior_evidence(nodes, endpoints, port):
+def read_operator_evidence(nodes, port):
+    """Read historical shared receipts only until this operator records its own run."""
+    path = evidence_path(nodes, port)
     try:
-        record = json.loads(evidence_path(nodes, port).read_text())
+        path.lstat()
+    except FileNotFoundError:
+        path = member_evidence_path(nodes, port)
+    return json.loads(path.read_bytes())
+
+
+def plan_evidence_issue(nodes, endpoints, port, member_receipt=None):
+    """Return the reason a plan cannot use the relevant operator or member receipt."""
+    if member_receipt is not None:
+        if not member_receipt:
+            return "The members have no matching, readable qualification receipt."
+        return evidence_issue(member_receipt, nodes, endpoints, port)
+    try:
+        record = read_operator_evidence(nodes, port)
+    except FileNotFoundError:
+        return "No readable operator qualification receipt is available for this pair and port."
     except (OSError, ValueError):
-        return False
-    return current_evidence(record, nodes, endpoints, port)
+        return "The operator qualification receipt could not be read."
+    return evidence_issue(record, nodes, endpoints, port)
+
+
+def prior_evidence(nodes, endpoints, port):
+    return plan_evidence_issue(nodes, endpoints, port) is None
 
 
 def current_evidence(record, nodes, endpoints, port):
-    """Compare a specific historical GPU run to the observations on both live nodes."""
-    if not isinstance(record, dict) or record.get("fingerprint") != fingerprint(nodes, endpoints, port):
-        return False
+    return evidence_issue(record, nodes, endpoints, port) is None
+
+
+def evidence_issue(record, nodes, endpoints, port):
+    """Compare a specific GPU run to the two live nodes without modifying its receipt."""
+    if not isinstance(record, dict) or not isinstance(record.get("fingerprint"), str):
+        return "The saved qualification receipt lacks a setup fingerprint."
+    if record["fingerprint"] != fingerprint(nodes, endpoints, port):
+        return "The saved setup fingerprint differs from the inspected system, runtime, fabric or qualification code."
     ranks = record.get("ranks")
     if not valid_gid_evidence(ranks, endpoints):
-        return False
+        return "The saved receipt lacks compatible RoCE transport evidence."
+    recorded = {rank["gpu"]: rank["gid_fingerprint"] for rank in ranks}
+    if set(recorded) != {node["gpu_digest"] for node in nodes}:
+        return "The saved RoCE evidence is for a different pair of GPUs."
 
     # GID assignments can change without a reboot or a change of IPv4 configuration.
     # Match by physical GPU so the operator can reverse the two SSH destinations.
@@ -59,9 +101,18 @@ def current_evidence(record, nodes, endpoints, port):
     peers = [node["peer"] for node in nodes]
     observed = survey_gid_fingerprints(peers, endpoints)
     if observed is None or len(observed) != len(nodes):
-        return False
-    current = {node["gpu_digest"]: digest for node, digest in zip(nodes, observed)}
-    return all(current.get(rank["gpu"]) == rank["gid_fingerprint"] for rank in ranks)
+        return "The live RoCE GID tables could not be verified. Repeat the read-only plan to check again."
+    changed = [i for i, (node, digest) in enumerate(zip(nodes, observed), 1)
+               if recorded[node["gpu_digest"]] != digest]
+    if changed:
+        if len(changed) == 2:
+            where = "both destinations"
+        elif LOCAL in peers:
+            where = "the local Spark" if peers[changed[0] - 1] == LOCAL else "the remote Spark"
+        else:
+            where = f"destination {changed[0]}"
+        return f"The eligible RoCE GIDs differ from the saved receipt on {where}. Repeat the plan to check again."
+    return None
 
 
 def valid_gid_evidence(ranks, endpoints):

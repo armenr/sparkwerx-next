@@ -6,6 +6,7 @@ from pathlib import Path
 import uuid
 
 from . import commission, setup_artifacts, setup_state
+from .fabric_profile import current_evidence
 from .transport import LOCAL
 
 
@@ -287,7 +288,7 @@ def membership_observation(authorized_peer=None):
             return unknown
         record = member_receipt(peers, [state, other])
         paths = commission.existing_endpoints(nodes, state["port"])
-        if not paths or not record or not commission.current_evidence(record, nodes, paths, state["port"]):
+        if not paths or not record or not current_evidence(record, nodes, paths, state["port"]):
             return unknown
         return {**result, "mode": "pair", "peer_gpu": other["gpu"], "destination": authorized_peer,
                 "port": state["port"]}

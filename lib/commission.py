@@ -15,7 +15,7 @@ from . import transport
 from .transport import LOCAL
 from .fabric_auth import read_passwords, run_root
 from .fabric_ports import selected_paths, link_state
-from .fabric_profile import current_evidence, prior_evidence, record_qualification
+from .fabric_profile import plan_evidence_issue, record_qualification
 from .inspect_spark import read
 
 
@@ -245,11 +245,13 @@ def handle_pair(peers, nodes, port, action, probe, ask_sudo, existing, bundle=No
         show_plan(nodes, "no-change", action, outcome)
         print("Existing-fabric profile: zero managed network changes. Qualification checks the data path.")
         if action == "plan":
-            present = environments_ready and (prior_evidence(nodes, endpoints, port) if member_receipt is None
-                                               else current_evidence(member_receipt, nodes, endpoints, port))
+            issue = (plan_evidence_issue(nodes, endpoints, port, member_receipt) if environments_ready
+                     else "The pinned GPU runtime must be verified on both Sparks before checking the receipt.")
             if outcome is not None:
-                outcome["current_proof"] = present
-            print("Qualification record for this boot and setup:", "present" if present else "absent")
+                outcome["current_proof"] = issue is None
+            print("Qualification record for this boot and setup:", "present" if issue is None else "absent")
+            if issue:
+                print(" ", issue)
             return 0
         from lib.qualify import qualify
         if action == "apply":

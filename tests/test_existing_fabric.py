@@ -116,6 +116,10 @@ class ExistingFabricTests(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertIn("Configuration plan: no-change", report)
                 self.assertIn("record for this boot and setup: absent", report)
+                reason = ("The live RoCE GID tables could not be verified" if unavailable
+                          else "The eligible RoCE GIDs differ from the saved receipt on destination 2")
+                self.assertIn(reason, report)
+                self.assertNotIn(self.gids[PEERS[1]], report)
                 self.assertEqual(receipt.read_bytes(), original)
         self.qualify.assert_called_once()
 
