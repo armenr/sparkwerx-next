@@ -23,7 +23,7 @@ A standalone Spark uses its factory CUDA and cuBLAS installation for the local G
 
 ## Current work
 
-The pilot's immediate delivery is streaming its attached desktop over Tailscale with Sunshine and Moonlight. Acceptance requires changing frames on the Mac, hardware HEVC encoding and decoding, working input and audio, and a successful reconnect. Build and socket checks can run independently of console recovery. [Attached streaming](docs/attached-stream.md) · [Pilot delivery](https://github.com/armenr/sparkwerx-next/issues/16)
+The pilot's immediate delivery is streaming its attached desktop over Tailscale with Sunshine and Moonlight. The Mac can sign in through GDM and reconnect to the user’s desktop. The owner requested a laptop-sized work area while HDMI keeps its current mode. The next client test exercises a separate 16:10 output in that same Noctalia login, including hardware HEVC, pointer and keyboard placement, audio and reconnect. [Attached streaming](docs/attached-stream.md) · [Laptop display setup](docs/attached-stream.md#fit-a-laptop-display) · [Pilot delivery](https://github.com/armenr/sparkwerx-next/issues/16)
 
 The recovered pilot completed full setup at `67afd9d`. Both assistants opened in stock GNOME. With NVIDIA modesetting enabled for one boot, factory GDM offered Hyprland and Noctalia and the owner signed into both. The corrected flake at `d381d01` took the owner through the Noctalia greeter into the full desktop with working Files. The trial returned to factory GDM after ten minutes. [Attached-console results](docs/qualification.md#attached-console-on-november-30)
 

@@ -68,9 +68,31 @@ The command verifies that the active compositor owns the display service on its 
 
 If the command reports that the framebuffer is active, connect or resume in Moonlight. If it reports that it requested fresh capture, reconnect after Sunshine starts. It requests a restart only when the capture process exited or its DRM worker dropped the permission needed to read frames. An unrecognized bus owner or a seat change stops the request. Check the current seat before retrying. Xorg, Hyprland and Umbriel require their own display wake controls.
 
+### Fit a laptop display
+
+Moonlight’s resolution setting determines the video frame size. While Sunshine captures the physical monitor, Noctalia or GNOME still lays windows out at that monitor’s dimensions. On the pilot, a 2560×1600 Moonlight connection to a 3840×1080 GNOME output still showed the ultrawide desktop.
+
+For a laptop-shaped work area in a logged-in Noctalia session, Umbriel can add a virtual monitor. It has its own workspaces and shares the user’s applications and files. Windows already on HDMI stay there. Open an application on the new workspace or move a window there to use it remotely. [Umbriel virtual outputs](https://github.com/noctalia-dev/umbriel/blob/5cfc484df9e74a0b5f495749beb06e3ae7896fd2/docs/user/outputs.md#virtual-outputs)
+
+Sign in to **Noctalia (Umbriel)** through GDM. On the Spark, use the installed controller to choose the MacBook preset. Set Moonlight to the same resolution and enable **Optimize mouse for remote desktop** for absolute pointer positioning.
+
+```sh
+controller=/nix/var/nix/gcroots/sparkwerx-sunshine-seat/bin/sparkwerx-sunshine-seat
+sudo "$controller" virtual --width 2560 --height 1600 --fps 60
+sudo "$controller" status
+```
+
+Once the capture source reads `virtual` and the listeners read `verified`, open **Desktop** on the paired Mac. Click the new workspace and press **Super+Enter** to open a terminal on it. The two displays share keyboard focus. Repeating the same request reuses the virtual output for this login. To return to the physical display, run `sudo "$controller" attached` and reopen **Desktop** after the source reads `attached`. Umbriel moves any windows left on a removed output onto a surviving workspace. [Umbriel output removal](https://github.com/noctalia-dev/umbriel/blob/5cfc484df9e74a0b5f495749beb06e3ae7896fd2/docs/user/outputs.md#virtual-outputs)
+
+The capture worker requires the exact virtual output name. A controller interruption during the same login suspends this choice. Request the same mode again to recreate it or use `attached` to select HDMI. Logging out returns capture to the supported greeter. For a new Noctalia login, request the laptop mode again. The Mac shortcut used on the pilot does this before launching Moonlight and passes the same dimensions to the client.
+
+On the physical pilot, the compositor created a second 2560×1600 output at 60 Hz to the right of HDMI. HDMI retained its 3840×1080 mode at 119.999 Hz, position and scale. A capture of the new output produced a full 2560×1600 RGB frame. The GB10 passed Sunshine’s HEVC NVENC probe for that same named output. The pinned CUDA encoder opens the selected GPU’s primary DRM node for its buffer allocator. The successful probe used the ordinary account, that device and an empty Linux capability set. [Sunshine CUDA device selection](https://github.com/SunshineStream/Sunshine/blob/63d35f702ee9e362e43263742981836ec0710384/src/platform/linux/cuda.cpp#L354-L389)
+
+The deployed controller then created its own 2560×1600 monitor. Umbriel reported an active workspace and shell surfaces on it. The paired Sunshine session selected that exact monitor and used `hevc_nvenc`. Moonlight reported a 2560×1600 stream with a 60 FPS target and selected Apple VideoToolbox HEVC decoding. The first video packet arrived after 100 ms and the first audio packet after 300 ms. These timings measure stream startup.
+
 ## Verify the physical session and recover
 
-On an M1 Max Mac, select HEVC and hardware decoding in Moonlight. Match the client resolution to the active display. Start at 60 FPS, verify changing frames and input, then select 120 FPS when the Spark output and the Mac display both support it. For the pilot’s 3840×1080 mode, use that exact aspect ratio. Record Moonlight’s received and rendered FPS, dropped frames and decoding latency using its statistics overlay. Record the actual codec and host encoder. Sunshine’s encoder discovery and the HDMI refresh rate alone cannot establish the delivered frame rate.
+On an M1 Max Mac, select HEVC and hardware decoding in Moonlight. Use the captured output’s aspect ratio. A 2560×1600 virtual output is one 16:10 choice for a 16-inch MacBook. Start at 60 FPS, verify changing frames and input, then select 120 FPS when the captured output and the Mac display both support it. Record Moonlight’s received and rendered FPS, dropped frames and decoding latency using its statistics overlay. Record the actual codec and host encoder.
 
 The pilot used native GB10 NVENC and Mac hardware decoding at 3840×1080 with a 60 FPS target. During the 24 Mbps greeter connection, Moonlight averaged 50.67 rendered FPS and reported 9.50% network frame loss. A subsequent 12 Mbps GNOME connection averaged 59.51 rendered FPS, 1.14% network frame loss and 2.32 ms decoding time. These were short sessions at different times. Choose a bitrate using the client's own measurements.
 
@@ -95,3 +117,4 @@ The locked Nixpkgs recipe and the upstream stable release both selected `v2026.9
 
 - The GB10 CUDA patch selects `sm_121` for Sunshine’s conversion kernel. Remove it when the unpatched build produces a native `sm_121` cubin under the selected toolkit and the hardware encode test passes. [CUDA patch](../nix/remote-desktop/gb10-cuda.patch)
 - The administration patch gives only the configuration server a separate IPv4 loopback listener. Remove it when upstream supports an independent local-only administration bind. Test that port from both loopback and the selected stream address, and independently check that the GameStream port still uses the selected address. [Administration patch](../nix/remote-desktop/loopback-admin.patch)
+- The named Wayland output patch lets the controller require one exact output on every capture initialization. If that virtual monitor disappears, capture of it stops. Remove the patch when upstream can enforce this selection across display enumeration, hotplug and client display switching. [Named output patch](../nix/remote-desktop/strict-wlr-output.patch)
