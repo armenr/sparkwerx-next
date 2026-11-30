@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sessions import graphics
+from sessions import graphics, greeter_graphics
 
 
 class GreeterKmsTest(unittest.TestCase):
@@ -58,3 +58,18 @@ class GreeterKmsTest(unittest.TestCase):
         (self.sysfs / "card1-DP-1/modes").unlink()
         with self.assertRaisesRegex(graphics.SessionError, "cannot inspect GB10 display"):
             graphics.require_greeter_kms(self.root)
+
+    def test_greeter_supplies_wayland_server_to_the_shared_vendor_bridge(self):
+        with (
+            patch.dict(greeter_graphics.os.environ, GREETD_SOCK="/run/test-greetd.sock"),
+            patch.object(greeter_graphics.os, "getuid", return_value=999),
+            patch.object(greeter_graphics, "require_greeter_kms", return_value=self.nodes),
+            patch.object(greeter_graphics, "factory_environment", return_value=(self.nodes, {})) as bridge,
+            patch.object(greeter_graphics, "managed_child", return_value=0) as launch,
+        ):
+            self.assertEqual(greeter_graphics.main("upstream", "greeter", "compositor", "gbm", "drm", "server"), 0)
+        self.assertEqual(bridge.call_args.args[1], {
+            "libgbm.so.1": "gbm", "libdrm.so.2": "drm", "libwayland-server.so.0": "server",
+        })
+        self.assertEqual(bridge.call_args.kwargs["devices"], self.nodes)
+        self.assertEqual(launch.call_args.args[1]["WLR_DRM_DEVICES"], str(self.nodes["card"]))
